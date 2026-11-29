@@ -30,3 +30,18 @@ describe('Windows build architecture', () => {
     expect(config.publish.channel).toBe('latest-arm64');
   });
 });
+
+describe('macOS update artifacts', () => {
+  it('lets the updater derive the published 1.8.5 blockmap name from a new ZIP name', async () => {
+    const { default: config } = await import('./electron-builder.config');
+    const zipName = config.mac.artifactName
+      .replace(/\$\{version\}/u, '1.9.0-rc.1')
+      .replace(/\$\{arch\}/u, 'arm64')
+      .replace(/\$\{ext\}/u, 'zip');
+
+    expect(zipName).toMatch(/^[A-Za-z0-9._-]+$/);
+    expect(`${zipName.replace('1.9.0-rc.1', '1.8.5')}.blockmap`).toBe(
+      'Invoke.Community.Edition-1.8.5-arm64-mac.zip.blockmap'
+    );
+  });
+});

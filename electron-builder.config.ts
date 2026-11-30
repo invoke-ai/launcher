@@ -57,6 +57,17 @@ export default {
     ...(isWindowsArm64Build ? { artifactName: '${productName} Setup ${version}-arm64.${ext}' } : {}),
     ...getWindowsSigningOptions(),
   },
+  mac: {
+    // Older releases already host the ZIP blockmap under this dotted name. The updater derives
+    // both blockmap URLs from the new ZIP URL, substituting the installed version for the old map.
+    // eslint-disable-next-line no-template-curly-in-string -- electron-builder file-name macros
+    artifactName: 'Invoke.Community.Edition-${version}-${arch}-mac.${ext}',
+  },
+  dmg: {
+    // Keep the disk image and its public "latest" download link on their existing naming scheme.
+    // eslint-disable-next-line no-template-curly-in-string -- electron-builder file-name macros
+    artifactName: '${productName}-${version}-${arch}.${ext}',
+  },
   linux: {
     target: ['AppImage'],
   },

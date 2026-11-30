@@ -55,7 +55,7 @@ describe('checkForUpdates', () => {
   beforeEach(() => {
     vi.resetAllMocks();
     mocks.checkForUpdates.mockResolvedValue({ isUpdateAvailable: true, updateInfo: { version: '2.0.0' } });
-    mocks.downloadUpdate.mockResolvedValue([]);
+    mocks.downloadUpdate.mockResolvedValue([process.execPath]);
     mocks.showMessageBox.mockResolvedValueOnce({ response: 0 });
   });
 
@@ -67,7 +67,10 @@ describe('checkForUpdates', () => {
     expect(mocks.showMessageBox).toHaveBeenNthCalledWith(
       2,
       mainWindow,
-      expect.objectContaining({ buttons: ['Restart and Install', 'Later'] })
+      expect.objectContaining({
+        buttons: ['Restart and Install', 'Later'],
+        detail: expect.stringContaining('installed automatically when you quit the Launcher'),
+      })
     );
     expect(mocks.quitAndInstall).not.toHaveBeenCalled();
   });

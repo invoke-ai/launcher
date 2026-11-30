@@ -58,31 +58,31 @@ async function exerciseTerminal(page) {
   await page.getByRole('button', { name: 'Open Terminal' }).click();
   await page.getByRole('button', { name: 'Start Dev Console' }).click();
   const input = page.locator('.xterm-helper-textarea').last();
-  const command = process.platform === 'win32' ? '& $env:INVOKE_SMOKE_UV --version' : '"$INVOKE_SMOKE_UV" --version';
+  const command =
+    process.platform === 'win32' ? '(Get-Command uv).Source; uv --version' : 'command -v uv && uv --version';
   await input.pressSequentially(command);
   await input.press('Enter');
-  // The command line itself does not contain this output. Seeing it requires
-  // the packaged renderer, preload, native PTY and the bundled uv to work.
-  await page.waitForFunction(() => /uv \d+\.\d+\.\d+/.test(document.querySelector('.xterm-rows')?.textContent ?? ''));
+  // A runner may also have uv on PATH. Check what the console resolved as well as its version.
+  await page.waitForFunction(() => {
+    const output = document.querySelector('.xterm-rows')?.textContent ?? '';
+    return /[/\\]resources[/\\]bin[/\\]uv(?:\.exe)?/i.test(output) && /uv \d+\.\d+\.\d+/.test(output);
+  });
 }
 
 async function run(executable) {
   const profile = await mkdtemp(path.join(tmpdir(), 'invoke-launcher-smoke-'));
-  const directory = path.dirname(executable);
-  const uv =
-    process.platform === 'darwin'
-      ? '../Resources/bin/uv'
-      : `resources/bin/${process.platform === 'win32' ? 'uv.exe' : 'uv'}`;
   const child = spawn(
     executable,
     [
       `--user-data-dir=${profile}`,
+      // An unsigned macOS test build can otherwise wait for an interactive Keychain prompt.
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
       '--remote-debugging-address=127.0.0.1',
       '--remote-debugging-port=0',
       // Keep update checks offline and avoid a native update dialog during the test.
       '--proxy-server=127.0.0.1:1',
     ],
-    { stdio: ['ignore', 'inherit', 'inherit'], env: { ...process.env, INVOKE_SMOKE_UV: path.resolve(directory, uv) } }
+    { stdio: ['ignore', 'inherit', 'inherit'] }
   );
   const exited = once(child, 'exit');
   const controller = new AbortController();

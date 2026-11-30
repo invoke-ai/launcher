@@ -2,8 +2,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-// Download sizes in bytes from the published v1.9.0-rc.1 release. A dependency
-// upgrade that grows an installer by more than 15% warrants explicit review.
+// Fixed download-size baseline (bytes) from v1.9.0-rc.1. Keep it across releases so
+// gradual growth counts toward the 15% allowance. When a size change is intentional,
+// the PR author can propose new measured sizes and explain the change for maintainer review.
 const releaseSizes = {
   'win32-x64': { '.exe': 113202232 },
   'win32-arm64': { '.exe': 113916776 },

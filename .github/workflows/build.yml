@@ -77,7 +77,11 @@ jobs:
       - name: Build
         run: npm run package
 
+      - name: Check installer sizes
+        run: node scripts/checkPackageSize.js
+
       - name: Upload artifacts
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: 'linux-artifacts-unsigned'
@@ -138,7 +142,14 @@ jobs:
       - name: Build
         run: npm run package
 
+      - name: Check installer sizes
+        run: node scripts/checkPackageSize.js
+
+      - name: Smoke-test the packaged launcher
+        run: node scripts/smokePackagedApp.js "dist/mac-arm64/Invoke Community Edition.app/Contents/MacOS/Invoke Community Edition"
+
       - name: Upload artifacts
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: 'macos-artifacts-unsigned'
@@ -221,7 +232,11 @@ jobs:
       - name: Verify Windows signing coverage
         run: node scripts/checkWindowsSigningCoverage.js dist/win-unpacked "${{ github.workspace }}/dist/offered-for-signing.txt"
 
+      - name: Check installer sizes
+        run: node scripts/checkPackageSize.js
+
       - name: Upload artifacts
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: 'windows-artifacts-unsigned'
@@ -329,7 +344,11 @@ jobs:
       - name: Verify Windows signing coverage
         run: node scripts/checkWindowsSigningCoverage.js dist/win-arm64-unpacked "${{ github.workspace }}/dist/offered-for-signing.txt"
 
+      - name: Check installer sizes
+        run: node scripts/checkPackageSize.js
+
       - name: Upload artifacts
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
           name: 'windows-arm64-artifacts-unsigned'

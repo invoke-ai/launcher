@@ -92,12 +92,18 @@ export const checkForUpdates = async (mainWindow: BrowserWindow) => {
       return;
     }
 
-    await dialog.showMessageBox(mainWindow, {
+    const { response: restartResponse } = await dialog.showMessageBox(mainWindow, {
       type: 'info',
       title: 'Update Downloaded',
       message: 'Update downloaded and ready to install.',
-      buttons: ['Restart and Install'],
+      detail: 'Choose Later to keep working. The update will be installed automatically when you quit the Launcher.',
+      buttons: ['Restart and Install', 'Later'],
+      cancelId: 1,
     });
+
+    if (restartResponse !== 0) {
+      return;
+    }
 
     // NSIS queues app.quit() before it knows whether the installer launched. Check the
     // staged executable after the dialog, since it may have been quarantined while we waited.

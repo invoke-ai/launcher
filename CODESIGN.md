@@ -97,7 +97,9 @@ offered and signs nothing, and the check requires each of our own binaries to ap
 The artifacts stay byte-identical to a plain unsigned build.
 
 **The allowlist still matches.** If no shipped binary matches `OWN_EXE_REGEX` — for instance after a
-product rename — nothing would be signed, so the check fails.
+product rename — nothing would be signed, so the check fails. The installer and uninstaller get the
+same check from the dry-run record: their names come from `artifactName` and package.json `name`
+rather than the product name, so each binary offered from `dist/` must match too.
 
 A dry run signs nothing, so `customSign.js` refuses to start when `SIGNING_DRY_RUN` and
 `OSSIGN_CONFIG`/`OSSIGN_CONFIG_BASE64` are both set — honouring the dry run there would ship a
@@ -109,7 +111,7 @@ regression is caught when a release is cut, not only when the PR landed. It cann
 release build itself: `build-and-sign.yml` hands the Windows build to OSSign's infrastructure and
 never builds Windows here.
 
-Two scope limits worth knowing. The walk covers `dist/win-unpacked`, the tree that gets installed;
+Two scope limits worth knowing. The walk covers `dist/win-unpacked` (`dist/win-arm64-unpacked` on ARM64), the tree that gets installed;
 the NSIS installer lives in `dist/` and the uninstaller is deleted right after signing, so neither is
 walked — though both do appear in the dry-run record. And the check proves our binaries are _reachable_, never that OSSign actually produced a
 signature; that is structural, since real signing only happens on the release path.

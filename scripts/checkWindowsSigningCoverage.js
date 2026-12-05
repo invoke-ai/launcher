@@ -18,6 +18,9 @@ const { isOwnBinary } = require('./customSign.js');
  *    path electron-builder actually offered it, and we require each of our own PEs to appear there.
  * 2. **The allowlist still matches.** If none of the shipped PEs counts as ours — say the product
  *    was renamed — customSign.js would sign nothing at all. We require at least one.
+ * 3. **The installer and uninstaller are ours.** They live next to the unpacked directory, not in
+ *    it, and their names come from `artifactName` and package.json `name`, not the product name. Every
+ *    binary offered from that directory must match the allowlist, or it would ship unsigned.
  *
  * Usage: node scripts/checkWindowsSigningCoverage.js <win-unpacked-dir> <dry-run-record>
  */
@@ -94,8 +97,8 @@ function walk(dir, seen = new Set()) {
  * CLI argument. Both start from the same working directory today, so this is belt-and-braces rather
  * than a fix for an observed failure — but Windows filesystems are case-insensitive, so two spellings
  * of the same file are the same file, and a case-sensitive compare would report *every* binary as
- * never offered while pointing the reader at signExts and electron-builder's walk roots, neither of
- * which would be the problem.
+ * never offered while pointing the reader at electron-builder's walk roots, which would not be the
+ * problem.
  *
  * It does not normalise junctions, 8.3 short names or `\\?\` prefixes; nothing in the current build
  * produces those on either side.
@@ -181,7 +184,25 @@ function main() {
     }
   }
 
-  console.log(`Ours, signed (${own.length}):`);
+  // The installer and uninstaller are offered from the directory that holds the unpacked tree.
+  const distDir = comparablePath(path.dirname(target));
+  const installers = [...offered].filter((offeredPath) => path.dirname(offeredPath) === distDir);
+  if (installers.length === 0) {
+    failures.push(`nothing was offered from ${path.dirname(target)}, so the installer would not be signed.`);
+  }
+  for (const installer of installers) {
+    if (!isOwnBinary(installer)) {
+      failures.push(
+        `${path.basename(installer)}: offered next to the unpacked tree (the installer or uninstaller), but ` +
+          'its name does not match OWN_EXE_REGEX in scripts/customSign.js, so it would ship unsigned.'
+      );
+    }
+  }
+
+  console.log(`Ours, signed (${own.length + installers.length}):`);
+  for (const installer of installers) {
+    console.log(`  ${path.basename(installer)}`);
+  }
   for (const binary of own) {
     console.log(`  ${path.relative(target, binary)}`);
   }

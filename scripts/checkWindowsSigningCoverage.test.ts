@@ -39,9 +39,14 @@ const unsignedPeBytes = (): Buffer => {
  * Build a miniature `win-unpacked` plus the dry-run record the real build would have produced.
  * `offer` selects which of the tree's binaries the signing hook was handed.
  */
-const makeTree = (files: Record<string, Buffer>, offer: (name: string) => boolean = () => true) => {
-  const root = makeTempDir();
-  const offered: string[] = [];
+const makeTree = (
+  files: Record<string, Buffer>,
+  offer: (name: string) => boolean = () => true,
+  installers = ['Invoke Community Edition Setup 1.0.0.exe', '__uninstaller-nsis-invoke-community-edition.exe']
+) => {
+  // `win-unpacked` sits in its own `dist`, where electron-builder also offers the installers.
+  const root = path.join(makeTempDir(), 'win-unpacked');
+  const offered = installers.map((name) => path.join(path.dirname(root), name));
   for (const [name, contents] of Object.entries(files)) {
     const filePath = path.join(root, name);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -180,6 +185,23 @@ describe('the coverage check', () => {
     const { root, recordPath } = makeTree({ 'Renamed Product.exe': unsignedPeBytes() });
     const { code, output } = run(root, recordPath);
     expect(output).toMatch(/none of the shipped binaries matches OWN_EXE_REGEX/);
+    expect(code).toBe(1);
+  });
+
+  it.each([
+    ['a renamed installer', ['InvokeCE-Setup-1.0.0.exe', '__uninstaller-nsis-invoke-community-edition.exe']],
+    ['a renamed uninstaller', ['Invoke Community Edition Setup 1.0.0.exe', '__uninstaller-nsis-invoke-launcher.exe']],
+  ])('fails on %s that the allowlist no longer matches', (_label, installers) => {
+    const { root, recordPath } = makeTree({ [OWN_EXE]: unsignedPeBytes() }, () => true, installers);
+    const { code, output } = run(root, recordPath);
+    expect(output).toMatch(/its name does not match OWN_EXE_REGEX/);
+    expect(code).toBe(1);
+  });
+
+  it('fails when the installer was never offered', () => {
+    const { root, recordPath } = makeTree({ [OWN_EXE]: unsignedPeBytes() }, () => true, []);
+    const { code, output } = run(root, recordPath);
+    expect(output).toMatch(/installer would not be signed/);
     expect(code).toBe(1);
   });
 });

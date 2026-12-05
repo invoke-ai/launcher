@@ -41,7 +41,12 @@ export interface PtyEntry {
 }
 
 /**
- * Create a PTY process with the given options
+ * Create a PTY process with the given options.
+ *
+ * node-pty picks ConPTY on Windows 10 1809+, so it never spawns its unsigned winpty-agent.exe, which
+ * Smart App Control blocks (#148). Do not call `kill()` on these on Windows: under ConPTY it forks
+ * process.execPath, and with the runAsNode fuse off that starts a second launcher. Use
+ * killPtyProcessAsync.
  */
 export function createPtyProcess(options: PtyProcessOptions): pty.IPty {
   return pty.spawn(options.command, options.args, {
@@ -50,7 +55,6 @@ export function createPtyProcess(options: PtyProcessOptions): pty.IPty {
     env: { ...process.env, ...DEFAULT_ENV, ...options.env },
     cols: options.cols,
     rows: options.rows,
-    useConpty: false,
   });
 }
 

@@ -3,41 +3,24 @@
 const fs = require('fs');
 const path = require('path');
 
-const { classifyBinary, exemptionFor } = require('./customSign.js');
-const { verifyExpectedSigner, inspectSignature } = require('./authenticode.js');
+const { isOwnBinary } = require('./customSign.js');
 
 /**
- * Why authenticode.js could not read a file, for the failure message.
+ * Verifies that every one of our own Windows binaries will actually get signed.
  *
- * @param {string} filePath
- * @returns {string}
- */
-function problemFor(filePath) {
-  const signature = inspectSignature(filePath);
-  return 'reason' in signature ? signature.reason : 'no further detail available';
-}
-
-/**
- * Verifies that every Windows binary we ship will actually get signed.
- *
- * Signing happens on OSSign's runner, where we never see the logs, so a gap there is invisible
- * until an end user with Smart App Control hits it — which is how
- * https://github.com/invoke-ai/launcher/issues/148 reached a release. This runs against the build
- * .github/workflows/build.yml produces on every PR and checks the two things that can silently go
- * wrong:
+ * We sign only our own executables (see scripts/customSign.js); third-party binaries ship as their
+ * vendors published them. Signing happens on OSSign's runner, where we never see the logs, so this
+ * runs against the build .github/workflows/build.yml produces on every PR and checks:
  *
  * 1. **Reachability.** electron-builder only hands a file to scripts/customSign.js if
- *    `shouldSignFile` matches it *and* it sits under one of the three roots `signApp` walks (the
- *    package root, non-recursively; `resources/app.asar.unpacked`; `swiftshader`) — plus the
- *    separate paths for extraResources and the NSIS elevation helper. Reasoning about that from the
- *    outside is how you get a check that passes while a binary in `locales/` ships unsigned. So we
- *    do not reason about it: the PR build runs with SIGNING_DRY_RUN set, customSign.js records
- *    every path electron-builder actually offered it, and we require every shipped PE to appear in
- *    that record.
- * 2. **Pre-signed binaries.** customSign.js never signs over an intact third-party signature. That
- *    is the safe default, but it means a binary can quietly stop being signed by us just by
- *    arriving pre-signed. Every such file must be declared in `EXEMPTIONS` with the signer we
- *    expect, and we verify the signature really is that signer's and really does cover the file.
+ *    `shouldSignFile` matches it *and* it sits under one of the roots `signApp` walks. Rather than
+ *    reason about that, the PR build runs with SIGNING_DRY_RUN set, customSign.js records every
+ *    path electron-builder actually offered it, and we require each of our own PEs to appear there.
+ * 2. **The allowlist still matches.** If none of the shipped PEs counts as ours — say the product
+ *    was renamed — customSign.js would sign nothing at all. We require at least one.
+ * 3. **The installer and uninstaller are ours.** They live next to the unpacked directory, not in
+ *    it, and their names come from `artifactName` and package.json `name`, not the product name. Every
+ *    binary offered from that directory must match the allowlist, or it would ship unsigned.
  *
  * Usage: node scripts/checkWindowsSigningCoverage.js <win-unpacked-dir> <dry-run-record>
  */
@@ -114,8 +97,8 @@ function walk(dir, seen = new Set()) {
  * CLI argument. Both start from the same working directory today, so this is belt-and-braces rather
  * than a fix for an observed failure — but Windows filesystems are case-insensitive, so two spellings
  * of the same file are the same file, and a case-sensitive compare would report *every* binary as
- * never offered while pointing the reader at signExts and electron-builder's walk roots, neither of
- * which would be the problem.
+ * never offered while pointing the reader at electron-builder's walk roots, which would not be the
+ * problem.
  *
  * It does not normalise junctions, 8.3 short names or `\\?\` prefixes; nothing in the current build
  * produces those on either side.
@@ -184,65 +167,46 @@ function main() {
     process.exit(1);
   }
 
-  /** @type {Record<string, string[]>} */
-  const byClass = { sign: [], 'skip-already-signed': [], 'skip-unreadable-signature': [] };
+  const own = binaries.filter((binary) => isOwnBinary(binary));
   const failures = [];
-
-  for (const binary of binaries) {
-    const relativePath = path.relative(target, binary);
-    const classification = classifyBinary(binary);
-    byClass[classification].push(relativePath);
-
-    if (classification === 'sign') {
-      if (!offered.has(comparablePath(binary))) {
-        failures.push(
-          `${relativePath}: we intend to sign this, but electron-builder never offered it to the ` +
-            'signing hook, so it would ship unsigned. Its extension likely needs adding to signExts in ' +
-            'electron-builder.config.ts, or it sits outside the directories electron-builder walks.'
-        );
-      }
-      continue;
-    }
-
-    if (classification === 'skip-unreadable-signature') {
-      // customSign.js declined to touch this rather than risk destroying a signature it could not
-      // read. Either way it does not get our signature, so somebody has to look at it.
+  if (own.length === 0) {
+    failures.push(
+      'none of the shipped binaries matches OWN_EXE_REGEX in scripts/customSign.js, so nothing would ' +
+        'be signed. Update the regex to match the product name.'
+    );
+  }
+  for (const binary of own) {
+    if (!offered.has(comparablePath(binary))) {
       failures.push(
-        `${relativePath}: it carries a signature scripts/authenticode.js could not parse, so ` +
-          'customSign.js left it alone rather than risk overwriting a working signature — meaning ' +
-          'nothing verified it and nothing signed it. Confirm whether the signature is genuine and ' +
-          `declare it in EXEMPTIONS, or teach authenticode.js to read it. ${problemFor(binary)}`
-      );
-      continue;
-    }
-
-    // Arrived pre-signed, so customSign.js will leave it alone. That has to be a deliberate,
-    // declared decision rather than something that quietly started happening.
-    const exemption = exemptionFor(binary);
-    if (exemption === null) {
-      failures.push(
-        `${relativePath}: ships with a third-party signature, so we do not sign it — but nothing ` +
-          'declares that. Add it to EXEMPTIONS in scripts/customSign.js with the signer you expect, ' +
-          'so the signature gets verified on every build.'
-      );
-      continue;
-    }
-    const problem = verifyExpectedSigner(binary, exemption.expectedSigner);
-    if (problem !== null) {
-      failures.push(
-        `${relativePath}: declared as "${exemption.reason}" signed by "${exemption.expectedSigner}", ` +
-          `but ${problem}.`
+        `${path.relative(target, binary)}: this is ours and should be signed, but electron-builder never ` +
+          'offered it to the signing hook, so it would ship unsigned.'
       );
     }
   }
 
-  for (const [classification, paths] of Object.entries(byClass)) {
-    console.log(`${classification} (${paths.length}):`);
-    for (const relativePath of paths.sort()) {
-      console.log(`  ${relativePath}`);
-    }
-    console.log();
+  // The installer and uninstaller are offered from the directory that holds the unpacked tree.
+  const distDir = comparablePath(path.dirname(target));
+  const installers = [...offered].filter((offeredPath) => path.dirname(offeredPath) === distDir);
+  if (installers.length === 0) {
+    failures.push(`nothing was offered from ${path.dirname(target)}, so the installer would not be signed.`);
   }
+  for (const installer of installers) {
+    if (!isOwnBinary(installer)) {
+      failures.push(
+        `${path.basename(installer)}: offered next to the unpacked tree (the installer or uninstaller), but ` +
+          'its name does not match OWN_EXE_REGEX in scripts/customSign.js, so it would ship unsigned.'
+      );
+    }
+  }
+
+  console.log(`Ours, signed (${own.length + installers.length}):`);
+  for (const installer of installers) {
+    console.log(`  ${path.basename(installer)}`);
+  }
+  for (const binary of own) {
+    console.log(`  ${path.relative(target, binary)}`);
+  }
+  console.log(`Third-party PEs, shipped as their vendors published them: ${binaries.length - own.length}`);
 
   if (failures.length > 0) {
     console.error(`Windows signing coverage check FAILED (${failures.length}):`);
@@ -252,10 +216,7 @@ function main() {
     process.exit(1);
   }
 
-  console.log(
-    `Windows signing coverage OK: ${binaries.length} PE binaries, all reachable by the signing hook ` +
-      `(${offered.size} paths offered in total).`
-  );
+  console.log('Windows signing coverage OK: every one of our own binaries reaches the signing hook.');
 }
 
 if (require.main === module) {

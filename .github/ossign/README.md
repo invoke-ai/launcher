@@ -98,16 +98,13 @@ Two consequences of that mandatory check:
   `wait-signature.yml` by hand, pass `--ref <target tag>` (the Actions UI defaults to `main`); re-polling
   an x64-only tag from `main` would otherwise fail for the missing ARM64 manifest.
 
-The flip side: changing **which files we sign** needs no OSSign-side change at all. The policy lives
-in `scripts/customSign.js` here, and the hosted workflow picks it up when it checks this repo out at
-the release ref. Signing is a local `ossign` CLI call per file and OSSign's reviewer gate is per
-_workflow run_, so signing more files costs no extra approvals.
+Changing **which files we sign** needs no OSSign-side change. The policy lives in
+`scripts/customSign.js` here, and the hosted workflow picks it up when it checks this repo out at
+the release ref.
 
-The default is **sign**, not skip. An allowlist keyed on our own product name is what let
-[#148](https://github.com/invoke-ai/launcher/issues/148) ship an unsigned `winpty-agent.exe`. A
-binary is left alone only if it already carries a signature covering its contents — we never strip
-somebody else's signature — and CI requires each such case to be declared in `EXEMPTIONS` with the
-signer we expect. See [`CODESIGN.md`](../../CODESIGN.md) for the full policy.
+We sign **only our own binaries** (the installer, the uninstaller and the main launcher `.exe`).
+OSSign does not sign third-party code, so dependency binaries ship as their vendors published them.
+See [`CODESIGN.md`](../../CODESIGN.md) for the policy and its Smart App Control trade-off.
 
 ### 2. Add the dispatch credentials as repo-level secrets
 

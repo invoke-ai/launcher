@@ -44,7 +44,7 @@ signing waits on a manual reviewer approval that can take hours, that wait loop 
 asynchronously (using the `Signatures` environment's Wait timer) instead of holding a runner;
 when signing completes it downloads the signed artifacts and attaches them to the tag's GitHub
 Release. The hosted workflow checks out this repo at the release ref, runs `npm run package`
-with `ENABLE_SIGNING=true`, and signs each binary via `scripts/customSign.js`, which delegates
+with `ENABLE_SIGNING=true`, and signs our own binaries via `scripts/customSign.js`, which delegates
 to the [`@ossign/ossign`](https://www.npmjs.com/package/@ossign/ossign) CLI using the
 certificate config (`OSSIGN_CONFIG`) that OSSign provisions in that repo.
 
@@ -68,73 +68,41 @@ a no-op, since `ENABLE_SIGNING` gates the custom signer in `electron-builder.con
 
 #### What gets signed
 
-**Everything we ship, except binaries that already carry a working signature from somebody else.**
+**Only our own binaries:** the NSIS installer, the NSIS uninstaller, and the main
+`Invoke Community Edition.exe`. OSSign signs a project's own code, not binaries other vendors built,
+so everything a dependency ships (node-pty, Electron's DLLs, `uv.exe`) goes out exactly as its vendor
+published it. `scripts/customSign.js` matches the **file name** against `OWN_EXE_REGEX`, never the full
+path, so a third-party binary cannot qualify by sitting under a directory named after the product.
 
-Windows Smart App Control refuses to `CreateProcess` an unsigned binary. That is how
-[#148](https://github.com/invoke-ai/launcher/issues/148) happened: the installer was signed, but the
-`winpty-agent.exe` that node-pty spawns was not, so the launcher died on startup.
+From v1.8.3 to v1.9.x we signed every unsigned bundled binary (see
+[#148](https://github.com/invoke-ai/launcher/issues/148)); that was withdrawn because OSSign does not
+sign third-party code.
 
-`scripts/customSign.js` implements the policy. It used to be an allowlist keyed on our own product
-name, and defaulting to "skip" is precisely what let #148 ship — a binary a dependency adds goes out
-unsigned and nothing says a word until it fails on a user's machine.
-
-Note what the policy deliberately does _not_ do: decide which kinds of PE load Windows gates. An
-earlier version exempted Electron's DLLs on the grounds that in-process loads are not gated, while
-signing node-pty's DLLs in the same breath — two incompatible claims. Signing everything costs a few
-seconds per build and removes the question.
-
-The one thing we must never do is sign _over_ somebody else's signature: Microsoft's certificate
-carries Smart App Control reputation that a newer identity does not. So that decision is made from
-the **file's own contents**, not from a path list — `scripts/authenticode.js` reports whether the
-binary already holds a signature covering its bytes. A path list is not good enough here: Electron
-bundles a Microsoft-signed `d3dcompiler_47.dll` next to five unsigned DLLs, and a list had already
-missed it once.
-
-`EXEMPTIONS` in `customSign.js` therefore does not control signing. It _declares_ the pre-signed
-binaries we know about — currently Microsoft's ConPTY pair from node-pty and that `d3dcompiler_47.dll`
-— so that a new one appearing in the package is surfaced in CI rather than silently trusted.
-
-A binary whose certificate no longer matches its contents is signed by us, declared or not: Windows
-treats it as unsigned anyway, so replacing it loses nothing.
-
-"Its signature does not cover this file" and "I could not parse this signature" are kept apart,
-because they call for opposite handling. The second may describe a perfectly valid signature that is
-simply beyond our parser, so we neither replace it nor claim to have verified it — the file is left
-untouched and the coverage check fails, which puts a person in the loop rather than silently
-destroying a working signature.
-
-`electron-builder.config.ts` sets `signExts: ['.dll', '.node']`, because electron-builder only offers
-`.exe` files to the hook by default (`shouldSignFile` in app-builder-lib).
+The trade-off: Windows Smart App Control refuses to `CreateProcess` an unsigned binary, and #148 was
+exactly that — node-pty's unsigned `winpty-agent.exe`. So the launcher keeps node-pty on its default
+ConPTY backend (`src/lib/pty-utils.ts`), which runs Microsoft-signed binaries; winpty is only a
+fallback on Windows builds too old for ConPTY. Before spawning any other unsigned third-party
+executable at runtime, check whether its vendor signs it.
 
 #### The coverage check
 
 Signing runs on OSSign's infrastructure, where we never see the logs — so a gap is invisible until a
 user hits it. `scripts/checkWindowsSigningCoverage.js` runs in `.github/workflows/build.yml`'s
-Windows job and checks the two things that can silently go wrong.
+Windows jobs and checks two things:
 
 **Reachability.** electron-builder only reaches the hook for files matching `shouldSignFile` _and_
-sitting under one of the roots `signApp` walks — the package root non-recursively,
-`resources/app.asar.unpacked`, and `swiftshader` — plus separate paths for `extraResources` and the
-NSIS elevation helper. Reasoning about that from the outside is how you get a check that passes
-while a binary in `locales/` ships unsigned. So we do not reason about it: the PR build runs with
+sitting under one of the roots `signApp` walks. Rather than reason about that, the PR build runs with
 `ENABLE_SIGNING=true` and `SIGNING_DRY_RUN` set, `customSign.js` records every path it was actually
-offered and signs nothing, and the check requires every shipped PE to appear in that record. The
-artifacts stay byte-identical to a plain unsigned build.
+offered and signs nothing, and the check requires each of our own binaries to appear in that record.
+The artifacts stay byte-identical to a plain unsigned build.
 
-PEs are found by reading file headers, not by extension — Smart App Control gates contents, not
-names, so a `.pyd` or extensionless binary counts just as much.
+**The allowlist still matches.** If no shipped binary matches `OWN_EXE_REGEX` — for instance after a
+product rename — nothing would be signed, so the check fails.
 
 A dry run signs nothing, so `customSign.js` refuses to start when `SIGNING_DRY_RUN` and
-`OSSIGN_CONFIG`/`OSSIGN_CONFIG_BASE64` are both set — honouring the dry run there would ship an
-entire release unsigned with no error and no CI signal. Worth knowing because `npm run package`
-loads `.env` into the environment, so the variable has a way of arriving unintended.
-
-**Pre-signed binaries.** Each one must be declared in `EXEMPTIONS`, and the declaration is verified:
-`authenticode.js` recomputes the file's Authenticode digest and requires it to match the digest the
-signature commits to, then requires the certificate to name the expected signer. What it does _not_
-do is validate the trust chain or the RSA signature itself — the threat being guarded is dependency
-drift, not an adversary, and anyone able to plant a forged blob in `node_modules` could equally edit
-the exemption list.
+`OSSIGN_CONFIG`/`OSSIGN_CONFIG_BASE64` are both set — honouring the dry run there would ship a
+release unsigned with no error and no CI signal. Worth knowing because `npm run package` loads
+`.env` into the environment, so the variable has a way of arriving unintended.
 
 The check runs on pushes to `main`, on pull requests, and on `v*` tags — the last so that a coverage
 regression is caught when a release is cut, not only when the PR landed. It cannot run inside the
@@ -143,6 +111,5 @@ never builds Windows here.
 
 Two scope limits worth knowing. The walk covers `dist/win-unpacked`, the tree that gets installed;
 the NSIS installer lives in `dist/` and the uninstaller is deleted right after signing, so neither is
-walked — though both do appear in the dry-run record. And the check proves binaries are _reachable
-and classified_, never that OSSign actually produced a signature; that is structural, since real
-signing only happens on the release path.
+walked — though both do appear in the dry-run record. And the check proves our binaries are _reachable_, never that OSSign actually produced a
+signature; that is structural, since real signing only happens on the release path.

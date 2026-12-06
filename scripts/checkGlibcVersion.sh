@@ -6,11 +6,17 @@ set -euo pipefail
 dist="${1:-dist}"
 max="${MAX_GLIBC:-2.35}"
 found=0
+command -v objdump >/dev/null || { echo "::error::objdump not found (install binutils)"; exit 1; }
 fail=0
 
 while IFS= read -r -d '' f; do
   found=1
-  need=$(objdump -T "$f" | grep -o 'GLIBC_[0-9.]*' | sed 's/^GLIBC_//' | sort -uV | tail -n1 || true)
+  if ! syms=$(objdump -T "$f"); then
+    echo "::error file=${f}::objdump could not read this file"
+    fail=1
+    continue
+  fi
+  need=$(grep -o 'GLIBC_[0-9.]*' <<<"$syms" | sed 's/^GLIBC_//' | sort -uV | tail -n1 || true)
   echo "${f}: needs glibc ${need:-none}"
   if [ -n "$need" ] && [ "$(printf '%s\n%s\n' "$need" "$max" | sort -V | tail -n1)" != "$max" ]; then
     echo "::error file=${f}::needs glibc ${need}, above the supported ${max}"

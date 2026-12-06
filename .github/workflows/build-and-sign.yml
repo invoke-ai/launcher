@@ -31,7 +31,9 @@ permissions:
 jobs:
   build-linux:
     if: github.event_name == 'push' || github.event.inputs.build_linux == 'true'
-    runs-on: ubuntu-latest
+    # Pinned: node-pty is compiled on the runner, so pty.node requires at least the runner's glibc.
+    # ubuntu-latest (26.04) produced a binary that fails on Ubuntu 24.04-based distros (#184).
+    runs-on: ubuntu-22.04
     environment: code-signing
     timeout-minutes: 15
 

@@ -29,7 +29,9 @@ concurrency:
 
 jobs:
   build-linux:
-    runs-on: ubuntu-latest
+    # Pinned: node-pty is compiled on the runner, so pty.node requires at least the runner's glibc.
+    # ubuntu-latest (26.04) produced a binary that fails on Ubuntu 24.04-based distros (#184).
+    runs-on: ubuntu-22.04
 
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +44,11 @@ jobs:
 
       - name: Generate lockfile hash without version
         id: lockfile-hash
-        run: echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+        run: |
+          echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+          # Native modules (node-pty) are compiled against the runner image, so its cache must not cross images.
+          # ImageOS can be unset (e.g. partner/self-hosted images); fall back to this job's runs-on label.
+          echo "image=${ImageOS:-ubuntu-22.04}" >> $GITHUB_OUTPUT
 
       - name: Cache node modules
         id: cache-node-modules
@@ -52,7 +58,7 @@ jobs:
             node_modules
             ~/.electron
             ~/.electron-gyp
-          key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
+          key: ${{ runner.os }}-${{ steps.lockfile-hash.outputs.image }}-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
 
       - name: Install deps
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -79,6 +85,10 @@ jobs:
 
       - name: Check installer sizes
         run: node scripts/checkPackageSize.js
+
+      - name: Check glibc requirement
+        # Guards #184: native modules must load on glibc 2.35 (Ubuntu 22.04) and newer.
+        run: scripts/checkGlibcVersion.sh dist
 
       - name: Upload artifacts
         if: ${{ !cancelled() }}
@@ -107,7 +117,11 @@ jobs:
 
       - name: Generate lockfile hash without version
         id: lockfile-hash
-        run: echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+        run: |
+          echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+          # Native modules (node-pty) are compiled against the runner image, so its cache must not cross images.
+          # ImageOS can be unset (e.g. partner/self-hosted images); fall back to this job's runs-on label.
+          echo "image=${ImageOS:-macos-latest}" >> $GITHUB_OUTPUT
 
       - name: Cache node modules
         id: cache-node-modules
@@ -117,7 +131,7 @@ jobs:
             node_modules
             ~/.electron
             ~/.electron-gyp
-          key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
+          key: ${{ runner.os }}-${{ steps.lockfile-hash.outputs.image }}-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
 
       - name: Install deps
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -177,7 +191,11 @@ jobs:
       - name: Generate lockfile hash without version
         id: lockfile-hash
         shell: bash
-        run: echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+        run: |
+          echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+          # Native modules (node-pty) are compiled against the runner image, so its cache must not cross images.
+          # ImageOS can be unset (e.g. partner/self-hosted images); fall back to this job's runs-on label.
+          echo "image=${ImageOS:-windows-2022}" >> $GITHUB_OUTPUT
 
       - name: Cache node modules
         id: cache-node-modules
@@ -187,7 +205,7 @@ jobs:
             node_modules
             ~/.electron
             ~/.electron-gyp
-          key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
+          key: ${{ runner.os }}-${{ steps.lockfile-hash.outputs.image }}-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
 
       - name: Install deps
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -287,7 +305,11 @@ jobs:
       - name: Generate lockfile hash without version
         id: lockfile-hash
         shell: bash
-        run: echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+        run: |
+          echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+          # Native modules (node-pty) are compiled against the runner image, so its cache must not cross images.
+          # ImageOS can be unset (e.g. partner/self-hosted images); fall back to this job's runs-on label.
+          echo "image=${ImageOS:-windows-11-arm}" >> $GITHUB_OUTPUT
 
       - name: Cache node modules
         id: cache-node-modules
@@ -297,7 +319,7 @@ jobs:
             node_modules
             ~/.electron
             ~/.electron-gyp
-          key: ${{ runner.os }}-arm64-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
+          key: ${{ runner.os }}-${{ steps.lockfile-hash.outputs.image }}-arm64-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
 
       - name: Install deps
         if: steps.cache-node-modules.outputs.cache-hit != 'true'

@@ -53,7 +53,8 @@ jobs:
         run: |
           echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
           # Native modules (node-pty) are compiled against the runner image, so its cache must not cross images.
-          echo "image=$ImageOS" >> $GITHUB_OUTPUT
+          # ImageOS can be unset (e.g. partner/self-hosted images); fall back to this job's runs-on label.
+          echo "image=${ImageOS:-ubuntu-22.04}" >> $GITHUB_OUTPUT
 
       - name: Cache node modules
         id: cache-node-modules
@@ -90,6 +91,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Check glibc requirement
+        # Guards #184: native modules must load on glibc 2.35 (Ubuntu 22.04) and newer.
+        run: scripts/checkGlibcVersion.sh dist
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -124,7 +129,8 @@ jobs:
         run: |
           echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
           # Native modules (node-pty) are compiled against the runner image, so its cache must not cross images.
-          echo "image=$ImageOS" >> $GITHUB_OUTPUT
+          # ImageOS can be unset (e.g. partner/self-hosted images); fall back to this job's runs-on label.
+          echo "image=${ImageOS:-macos-latest}" >> $GITHUB_OUTPUT
 
       - name: Cache node modules
         id: cache-node-modules

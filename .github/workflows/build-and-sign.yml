@@ -50,7 +50,10 @@ jobs:
 
       - name: Generate lockfile hash without version
         id: lockfile-hash
-        run: echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+        run: |
+          echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+          # Native modules (node-pty) are compiled against the runner image, so its cache must not cross images.
+          echo "image=$ImageOS" >> $GITHUB_OUTPUT
 
       - name: Cache node modules
         id: cache-node-modules
@@ -60,7 +63,7 @@ jobs:
             node_modules
             ~/.electron
             ~/.electron-gyp
-          key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
+          key: ${{ runner.os }}-${{ steps.lockfile-hash.outputs.image }}-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'
@@ -118,7 +121,10 @@ jobs:
 
       - name: Generate lockfile hash without version
         id: lockfile-hash
-        run: echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+        run: |
+          echo "hash=$(node .github/scripts/generate-lockfile-hash.js)" >> $GITHUB_OUTPUT
+          # Native modules (node-pty) are compiled against the runner image, so its cache must not cross images.
+          echo "image=$ImageOS" >> $GITHUB_OUTPUT
 
       - name: Cache node modules
         id: cache-node-modules
@@ -128,7 +134,7 @@ jobs:
             node_modules
             ~/.electron
             ~/.electron-gyp
-          key: ${{ runner.os }}-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
+          key: ${{ runner.os }}-${{ steps.lockfile-hash.outputs.image }}-node-${{ env.NODE_VERSION }}-modules-${{ steps.lockfile-hash.outputs.hash }}
 
       - name: Install dependencies
         if: steps.cache-node-modules.outputs.cache-hit != 'true'

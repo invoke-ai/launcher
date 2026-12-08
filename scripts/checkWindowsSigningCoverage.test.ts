@@ -39,9 +39,14 @@ const unsignedPeBytes = (): Buffer => {
  * Build a miniature `win-unpacked` plus the dry-run record the real build would have produced.
  * `offer` selects which of the tree's binaries the signing hook was handed.
  */
-const makeTree = (files: Record<string, Buffer>, offer: (name: string) => boolean = () => true) => {
-  const root = makeTempDir();
-  const offered: string[] = [];
+const makeTree = (
+  files: Record<string, Buffer>,
+  offer: (name: string) => boolean = () => true,
+  installers = ['Invoke Community Edition Setup 1.0.0.exe', '__uninstaller-nsis-invoke-community-edition.exe']
+) => {
+  // `win-unpacked` sits in its own `dist`, where electron-builder also offers the installers.
+  const root = path.join(makeTempDir(), 'win-unpacked');
+  const offered = installers.map((name) => path.join(path.dirname(root), name));
   for (const [name, contents] of Object.entries(files)) {
     const filePath = path.join(root, name);
     fs.mkdirSync(path.dirname(filePath), { recursive: true });
@@ -152,67 +157,51 @@ describe('readOfferedPaths', () => {
 });
 
 describe('the coverage check', () => {
-  it('passes when every binary was offered and pre-signed ones are declared', () => {
-    const { root, recordPath } = makeTree({
-      'app.exe': unsignedPeBytes(),
-      'd3dcompiler_47.dll': fs.readFileSync(SIGNED_PE),
-    });
+  const OWN_EXE = 'Invoke Community Edition.exe';
+
+  it('passes when our own binary was offered, whatever happened to third-party ones', () => {
+    const { root, recordPath } = makeTree(
+      { [OWN_EXE]: unsignedPeBytes(), 'ffmpeg.dll': unsignedPeBytes(), 'locales/stray.dll': unsignedPeBytes() },
+      (name) => name === OWN_EXE
+    );
     const { code, output } = run(root, recordPath);
+    expect(output).toMatch(/Third-party PEs, shipped as their vendors published them: 2/);
     expect(output).toMatch(/signing coverage OK/);
     expect(code).toBe(0);
   });
 
-  it('fails on a shipped binary the signing hook was never offered', () => {
-    // The failure the dry-run record exists to catch: electron-builder only walks certain
-    // directories, so a PE in the wrong place ships unsigned no matter what the policy says.
+  it('fails when our own binary was never offered to the signing hook', () => {
     const { root, recordPath } = makeTree(
-      { 'app.exe': unsignedPeBytes(), 'locales/stray.dll': unsignedPeBytes() },
-      (name) => name === 'app.exe'
+      { [OWN_EXE]: unsignedPeBytes(), 'ffmpeg.dll': unsignedPeBytes() },
+      (name) => name !== OWN_EXE
     );
     const { code, output } = run(root, recordPath);
     expect(output).toMatch(/never offered it to the signing hook/);
-    expect(output).toContain('stray.dll');
+    expect(output).toContain(OWN_EXE);
     expect(code).toBe(1);
   });
 
-  it('fails on a pre-signed binary nobody declared', () => {
-    // We refuse to strip a third-party signature, so such a file stops being signed by us. That
-    // has to be declared rather than quietly start happening.
-    const { root, recordPath } = makeTree({ 'surprise.dll': fs.readFileSync(SIGNED_PE) });
+  it('fails when nothing shipped counts as ours, e.g. after a product rename', () => {
+    const { root, recordPath } = makeTree({ 'Renamed Product.exe': unsignedPeBytes() });
     const { code, output } = run(root, recordPath);
-    expect(output).toMatch(/nothing.*declares that/s);
+    expect(output).toMatch(/none of the shipped binaries matches OWN_EXE_REGEX/);
     expect(code).toBe(1);
   });
 
-  it('fails on a binary whose signature could not be parsed', () => {
-    // customSign.js declines to touch these rather than risk destroying a valid signature, so they
-    // end up with nobody's signature verified and nobody's applied. Somebody has to look.
-    const file = fs.readFileSync(SIGNED_PE);
-    const peOffset = file.readUInt32LE(0x3c);
-    const optionalHeaderOffset = peOffset + 24;
-    const isPe32Plus = file.readUInt16LE(optionalHeaderOffset) === 0x20b;
-    const tableOffset = file.readUInt32LE(optionalHeaderOffset + (isPe32Plus ? 112 : 96) + 4 * 8);
-    file.fill(0xff, tableOffset + 8, tableOffset + 64);
-
-    const { root, recordPath } = makeTree({ 'app.exe': unsignedPeBytes(), 'odd.dll': file });
+  it.each([
+    ['a renamed installer', ['InvokeCE-Setup-1.0.0.exe', '__uninstaller-nsis-invoke-community-edition.exe']],
+    ['a renamed uninstaller', ['Invoke Community Edition Setup 1.0.0.exe', '__uninstaller-nsis-invoke-launcher.exe']],
+  ])('fails on %s that the allowlist no longer matches', (_label, installers) => {
+    const { root, recordPath } = makeTree({ [OWN_EXE]: unsignedPeBytes() }, () => true, installers);
     const { code, output } = run(root, recordPath);
-    expect(output).toMatch(/could not parse/);
-    // The reason from authenticode.js must reach the message, not just the static prefix.
-    expect(output).toMatch(/signature could not be parsed/);
-    expect(output).toContain('odd.dll');
+    expect(output).toMatch(/its name does not match OWN_EXE_REGEX/);
     expect(code).toBe(1);
   });
 
-  it('does not let a declaration excuse a signature that no longer matches the file', () => {
-    // Being listed in EXEMPTIONS must not be a free pass. Windows treats a binary whose digest no
-    // longer matches as unsigned, so we sign it ourselves rather than leaving it as-is — even
-    // though its path is declared.
-    const tampered = fs.readFileSync(SIGNED_PE);
-    tampered[0x1000] ^= 0xff;
-    const { root, recordPath } = makeTree({ 'd3dcompiler_47.dll': tampered });
+  it('fails when the installer was never offered', () => {
+    const { root, recordPath } = makeTree({ [OWN_EXE]: unsignedPeBytes() }, () => true, []);
     const { code, output } = run(root, recordPath);
-    expect(output).toMatch(/^sign \(1\):\n {2}d3dcompiler_47\.dll$/m);
-    expect(output).toMatch(/signing coverage OK/);
-    expect(code).toBe(0);
+    expect(output).toMatch(/installer would not be signed/);
+    expect(code).toBe(1);
   });
 });

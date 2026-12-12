@@ -425,6 +425,35 @@ type TerminalIpcEvents = Namespaced<
 >;
 
 /**
+ * An account of an Invoke installation (multiuser mode).
+ */
+export type InvokeAccount = {
+  id: string;
+  email: string;
+  name: string;
+  is_admin: boolean;
+  is_active: boolean;
+};
+
+/**
+ * Outcome of an account operation. `not-supported` means the installed Invoke version lacks the CLI tool.
+ */
+export type AccountsResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; reason: 'not-supported' | 'error'; message: string };
+
+/**
+ * Accounts API. Main process handles these events, renderer process invokes them.
+ */
+type AccountsIpcEvents = Namespaced<
+  'accounts',
+  {
+    list: (installDir: string) => AccountsResult<InvokeAccount[]>;
+    'set-password': (installDir: string, email: string, password: string) => AccountsResult<null>;
+  }
+>;
+
+/**
  * Intersection of all the events that the renderer can invoke and main process can handle.
  */
 export type IpcEvents = MainProcessIpcEvents &
@@ -432,6 +461,7 @@ export type IpcEvents = MainProcessIpcEvents &
   InvokeProcessIpcEvents &
   UtilIpcEvents &
   TerminalIpcEvents &
+  AccountsIpcEvents &
   StoreIpcEvents;
 
 /**

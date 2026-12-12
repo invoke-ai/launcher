@@ -5,13 +5,12 @@ import type Store from 'electron-store';
 import fs from 'fs/promises';
 import ip from 'ip';
 import { join } from 'path';
-import { shellEnvSync } from 'shell-env';
 
 import { CommandRunner } from '@/lib/command-runner';
-import { DEFAULT_ENV } from '@/lib/pty-utils';
 import { SimpleLogger } from '@/lib/simple-logger';
 import { StringMatcher } from '@/lib/string-matcher';
 import { FIRST_RUN_MARKER_FILENAME } from '@/main/constants';
+import { getInvokeEnv } from '@/main/invoke-env';
 import { getInstallationDetails, manageWindowSize, pathExists } from '@/main/util';
 import type {
   InvokeProcessStatus,
@@ -106,7 +105,7 @@ export class InvokeManager {
       this.log.info(c.magenta.bold('Preparing first run of this install - may take a minute or two...\r\n'));
     }
 
-    const env: Record<string, string> = { ...process.env, INVOKEAI_ROOT: location, ...DEFAULT_ENV, ...shellEnvSync() };
+    const env = getInvokeEnv(location);
 
     // If server mode is enabled, set the host to 0.0.0.0 to enable LAN access
     if (this.store.get('serverMode')) {

@@ -3,6 +3,7 @@ import { join } from 'path';
 import { assert } from 'tsafe';
 
 import { finishPendingPtyStops } from '@/lib/pty-utils';
+import { listAccounts, setAccountPassword } from '@/main/accounts';
 import { createConsoleManager } from '@/main/console-manager';
 import { detectGpu } from '@/main/gpu-detection';
 import { createInstallManager } from '@/main/install-manager';
@@ -156,4 +157,12 @@ main.ipc.handle('util:get-is-windows-arm64-build', () => isWindowsArm64Build());
 main.ipc.handle('util:open-directory', (_, path) => shell.openPath(path));
 main.ipc.handle('util:get-launcher-version', () => app.getVersion());
 main.ipc.handle('util:detect-gpu', () => detectGpu());
+//#endregion
+
+//#region Accounts API
+
+main.ipc.handle('accounts:list', (_, installDir) => listAccounts(installDir));
+main.ipc.handle('accounts:set-password', (_, installDir, email, password) =>
+  setAccountPassword(installDir, email, password)
+);
 //#endregion

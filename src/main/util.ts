@@ -148,13 +148,18 @@ export const getUVExecutablePath = (): string => {
 };
 
 /**
+ * Gets the path to a console script (e.g. `invokeai-web`) in the venv of the given installation location
+ */
+export const getVenvScriptPath = (installLocation: string, name: string): string => {
+  return process.platform === 'win32'
+    ? path.join(installLocation, '.venv', 'Scripts', `${name}.exe`)
+    : path.join(installLocation, '.venv', 'bin', name);
+};
+
+/**
  * Gets the path to the invoke executable in the given installation location
  */
-const getInvokeExecPath = (installLocation: string): string => {
-  return process.platform === 'win32'
-    ? path.join(installLocation, '.venv', 'Scripts', 'invokeai-web.exe')
-    : path.join(installLocation, '.venv', 'bin', 'invokeai-web');
-};
+const getInvokeExecPath = (installLocation: string): string => getVenvScriptPath(installLocation, 'invokeai-web');
 
 /**
  * Gets the path to the `activate` executable in the given installation location

@@ -425,6 +425,53 @@ type TerminalIpcEvents = Namespaced<
 >;
 
 /**
+ * An account of an Invoke installation (multiuser mode).
+ */
+export type InvokeAccount = {
+  id: string;
+  email: string;
+  name: string;
+  is_admin: boolean;
+  is_active: boolean;
+};
+
+/**
+ * The installation the account CLIs act on, as they report it. `root` can differ from the launcher's install dir when the
+ * environment sets `INVOKEAI_ROOT`.
+ */
+export type InvokeInstallation = {
+  root: string;
+  /** Absolute path of the SQLite file, or the literal "external database". */
+  database: string;
+  /** Opaque id of that database; the reset passes it back so it only runs against the database that was shown. */
+  databaseId: string;
+  /** Environment variable that selects the database, if any. */
+  databaseSetBy: string | null;
+  /** Whether `root` is the launcher's install dir. */
+  isInstallDir: boolean;
+};
+
+export type AccountsListing = { accounts: InvokeAccount[]; installation: InvokeInstallation };
+
+/**
+ * Outcome of an account operation. `not-supported` means the installed Invoke version lacks the CLI tool, `target-changed` that the configured database is no longer the one that was listed.
+ */
+export type AccountsResult<T> =
+  | { ok: true; value: T }
+  | { ok: false; reason: 'not-supported' | 'error' | 'target-changed'; message: string };
+
+/**
+ * Accounts API. Main process handles these events, renderer process invokes them.
+ */
+type AccountsIpcEvents = Namespaced<
+  'accounts',
+  {
+    list: (installDir: string) => AccountsResult<AccountsListing>;
+    'set-password': (installDir: string, email: string, password: string, databaseId: string) => AccountsResult<null>;
+  }
+>;
+
+/**
  * Intersection of all the events that the renderer can invoke and main process can handle.
  */
 export type IpcEvents = MainProcessIpcEvents &
@@ -432,6 +479,7 @@ export type IpcEvents = MainProcessIpcEvents &
   InvokeProcessIpcEvents &
   UtilIpcEvents &
   TerminalIpcEvents &
+  AccountsIpcEvents &
   StoreIpcEvents;
 
 /**

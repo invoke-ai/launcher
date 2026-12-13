@@ -5,14 +5,15 @@ import type Store from 'electron-store';
 import fs from 'fs/promises';
 import ip from 'ip';
 import { join } from 'path';
-import { shellEnvSync } from 'shell-env';
 
 import { CommandRunner } from '@/lib/command-runner';
-import { DEFAULT_ENV } from '@/lib/pty-utils';
 import { SimpleLogger } from '@/lib/simple-logger';
 import { StringMatcher } from '@/lib/string-matcher';
+import { isAccountWorkPending, setServerActive, waitForAccountWork } from '@/main/account-queue';
 import { FIRST_RUN_MARKER_FILENAME } from '@/main/constants';
+import { getInvokeEnv } from '@/main/invoke-env';
 import { getInstallationDetails, manageWindowSize, pathExists } from '@/main/util';
+import { getIsInvokeProcessActive } from '@/shared/process-status';
 import type {
   InvokeProcessStatus,
   IpcEvents,
@@ -39,6 +40,14 @@ export class InvokeManager {
   private rows: number | undefined;
   private windowsClosingWithoutExiting: WeakSet<BrowserWindow>;
   private isRestartingWindow: boolean;
+  /** Bumped by every launch and by Shutdown, so a launch that is still preparing can tell it was cancelled. */
+  private launchGeneration = 0;
+  private exitPromise: Promise<void> | null = null;
+  /**
+   * From spawning the server until its exit or a failed spawn. Unlike `CommandRunner.isRunning()` it stays true after a
+   * kill that gave up, which is when the old process is still alive but the runner has dropped it.
+   */
+  private processAlive = false;
 
   constructor(arg: {
     store: Store<StoreData>;
@@ -72,6 +81,8 @@ export class InvokeManager {
 
   updateStatus = (status: InvokeProcessStatus): void => {
     this.status = { ...status, timestamp: Date.now() };
+    // Every status change passes here, so no terminal status can leave the flag set.
+    setServerActive(getIsInvokeProcessActive(status));
     this.onStatusChange(this.status);
   };
 
@@ -85,8 +96,31 @@ export class InvokeManager {
   };
 
   startInvoke = async (location: string) => {
+    // A second process started now would be left untracked, and the old one's exit would overwrite the new launch's
+    // status and close its window.
+    if (this.exitPromise || this.processAlive) {
+      this.log.info(
+        c.yellow(
+          this.exitPromise || this.status.type === 'exiting'
+            ? 'Invoke is still shutting down. Launch again once it has stopped.\r\n'
+            : 'Invoke is already running.\r\n'
+        )
+      );
+      return;
+    }
+    const generation = ++this.launchGeneration;
+    const isCancelled = () => generation !== this.launchGeneration;
     this.lastRunningData = null;
     this.updateStatus({ type: 'starting' });
+
+    // Account tools and the server both migrate an old config; they must not run at the same time.
+    if (isAccountWorkPending()) {
+      this.log.info(c.yellow('Waiting for the account tools to finish...\r\n'));
+      await waitForAccountWork();
+      if (isCancelled()) {
+        return;
+      }
+    }
 
     // Clear logs from previous session
     this.sendClearLogs?.();
@@ -94,6 +128,11 @@ export class InvokeManager {
     const dirDetails = await getInstallationDetails(location);
     const firstRunMarkerPath = join(location, FIRST_RUN_MARKER_FILENAME);
     const isFirstRun = await pathExists(firstRunMarkerPath);
+
+    // Shutdown during the awaits above: `exitInvoke` already ended at `exited`, so just do not spawn.
+    if (isCancelled()) {
+      return;
+    }
 
     if (!dirDetails.isInstalled) {
       this.updateStatus({ type: 'error', error: { message: 'Invalid installation!' } });
@@ -106,7 +145,7 @@ export class InvokeManager {
       this.log.info(c.magenta.bold('Preparing first run of this install - may take a minute or two...\r\n'));
     }
 
-    const env: Record<string, string> = { ...process.env, INVOKEAI_ROOT: location, ...DEFAULT_ENV, ...shellEnvSync() };
+    const env = getInvokeEnv(location);
 
     // If server mode is enabled, set the host to 0.0.0.0 to enable LAN access
     if (this.store.get('serverMode')) {
@@ -117,11 +156,6 @@ export class InvokeManager {
     // See: https://pytorch.org/docs/stable/mps_environment_variables.html
     if (process.platform === 'darwin') {
       env.PYTORCH_ENABLE_MPS_FALLBACK = '1';
-    }
-
-    // Clean up any previous command if it exists
-    if (this.commandRunner.isRunning()) {
-      this.commandRunner.kill();
     }
 
     /**
@@ -168,6 +202,7 @@ export class InvokeManager {
     });
 
     // Start the invoke process - we don't await this since it's a long-running process
+    this.processAlive = true;
     this.commandRunner
       .runCommand(
         dirDetails.invokeExecPath,
@@ -188,6 +223,7 @@ export class InvokeManager {
             urlWatcher.checkForMatch(data);
           },
           onExit: (exitCode, signal) => {
+            this.processAlive = false;
             if (this.status.type === 'exiting') {
               // If we are exiting, don't log the exit code/signal
               this.updateStatus({ type: 'exited' });
@@ -228,6 +264,7 @@ export class InvokeManager {
         }
       )
       .catch((error) => {
+        this.processAlive = false;
         this.updateStatus({ type: 'error', error: { message: error.message } });
         this.log.error(c.red(`Failed to start Invoke process: ${error.message}\r\n`));
       });
@@ -440,10 +477,26 @@ export class InvokeManager {
   /**
    * Exit Invoke and wait for process to properly terminate
    */
-  exitInvoke = async (): Promise<void> => {
+  exitInvoke = (): Promise<void> => {
+    // A second Shutdown while the first is still killing changes no status, kills nothing again and waits for the same
+    // kill.
+    this.exitPromise ??= this.runExit().finally(() => {
+      this.exitPromise = null;
+    });
+    return this.exitPromise;
+  };
+
+  private runExit = async (): Promise<void> => {
     this.log.info(c.cyan('Shutting down...\r\n'));
+    // Cancels a launch that is still preparing (waiting for account tools, reading the installation).
+    this.launchGeneration++;
     this.updateStatus({ type: 'exiting' });
+    const hadProcess = this.processAlive;
     await this.killProcess();
+    // With a process, its exit handler ends at `exited`. Without one nothing would, and `exiting` would stick.
+    if (!hadProcess) {
+      this.updateStatus({ type: 'exited' });
+    }
     this.lastRunningData = null;
     this.closeWindow();
   };
@@ -529,8 +582,9 @@ export class InvokeManager {
   };
 
   /**
-   * Whether the underlying Invoke process is currently running. This is independent of the UI window - e.g. after a
-   * window crash the process is still alive.
+   * Whether the command runner holds a running Invoke process. This is independent of the UI window - e.g. after a
+   * window crash the process is still alive. It is false from the moment a kill starts, also when the kill gave up and
+   * the process lives on; quit leaves that process to `finishPendingPtyStops`.
    */
   isProcessRunning = (): boolean => {
     return this.commandRunner.isRunning();
@@ -606,7 +660,8 @@ export const createInvokeManager = (arg: {
     // Shut down Invoke whenever the process is still alive, regardless of status. Gating on specific statuses missed
     // the `window-crashed` case (process alive, UI window gone), which would orphan the Python process, leave uvicorn
     // bound to its port, and strand VRAM after the launcher quit.
-    if (invokeManager.isProcessRunning()) {
+    // A launch still waiting for account tools has no process yet, but must be cancelled too.
+    if (invokeManager.isProcessRunning() || invokeManager.getStatus().type === 'starting') {
       await invokeManager.exitInvoke();
     }
     ipcMain.removeHandler('invoke-process:start-invoke');

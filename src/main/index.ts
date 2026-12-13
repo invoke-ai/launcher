@@ -2,13 +2,13 @@ import { app, dialog, shell } from 'electron';
 import { join } from 'path';
 import { assert } from 'tsafe';
 
-import { finishPendingPtyStops } from '@/lib/pty-utils';
+import { listAccounts, setAccountPassword } from '@/main/accounts';
 import { createConsoleManager } from '@/main/console-manager';
 import { detectGpu } from '@/main/gpu-detection';
 import { createInstallManager } from '@/main/install-manager';
 import { createInvokeManager } from '@/main/invoke-manager';
 import { MainProcessManager } from '@/main/main-process-manager';
-import { createBeforeQuitHandler } from '@/main/shutdown';
+import { createBeforeQuitHandler, createCleanup } from '@/main/shutdown';
 import { store } from '@/main/store';
 import { isWindowsArm64Build } from '@/main/updater';
 import {
@@ -82,28 +82,15 @@ main.ipc.handle('invoke-process:get-status', () => invoke.getStatus());
 //#region App lifecycle
 
 /**
- * Cleans up any running processes (installation or invoke).
+ * Cleans up any running processes (installation or invoke) and waits for account work.
  */
-async function cleanup() {
-  const results = await Promise.allSettled([
-    cleanupInstall(),
-    cleanupInvoke(),
-    cleanupConsole(),
-    // Close the launcher and tray as shutdown starts so they cannot start new work.
-    Promise.resolve().then(main.cleanup),
-  ]);
-  // A manual stop or window close may already have detached a PTY from its manager.
-  await finishPendingPtyStops();
-  const errors = results
-    .filter((result): result is PromiseRejectedResult => result.status === 'rejected')
-    .map((result) => result.reason);
-
-  if (errors.length > 0) {
-    console.error('Error cleaning up processes:', errors);
-  } else {
-    console.debug('Successfully cleaned up all processes');
-  }
-}
+const cleanup = createCleanup([
+  cleanupInstall,
+  cleanupInvoke,
+  cleanupConsole,
+  // Close the launcher and tray as shutdown starts so they cannot start new work.
+  main.cleanup,
+]);
 
 /**
  * This method will be called when Electron has finished initialization and is ready to create browser windows.
@@ -156,4 +143,12 @@ main.ipc.handle('util:get-is-windows-arm64-build', () => isWindowsArm64Build());
 main.ipc.handle('util:open-directory', (_, path) => shell.openPath(path));
 main.ipc.handle('util:get-launcher-version', () => app.getVersion());
 main.ipc.handle('util:detect-gpu', () => detectGpu());
+//#endregion
+
+//#region Accounts API
+
+main.ipc.handle('accounts:list', (_, installDir) => listAccounts(installDir));
+main.ipc.handle('accounts:set-password', (_, installDir, email, password, databaseId) =>
+  setAccountPassword(installDir, email, password, databaseId)
+);
 //#endregion

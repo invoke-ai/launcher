@@ -5,19 +5,8 @@ import { atom, computed } from 'nanostores';
 import { DEFAULT_XTERM_OPTIONS, STATUS_POLL_INTERVAL_MS } from '@/renderer/constants';
 import { emitter, ipc } from '@/renderer/services/ipc';
 import { syncInstallDirDetails } from '@/renderer/services/store';
+import { getIsInvokeProcessActive } from '@/shared/process-status';
 import type { InvokeProcessStatus, WithTimestamp } from '@/shared/types';
-
-export const getIsInvokeProcessActive = (status: InvokeProcessStatus) => {
-  switch (status.type) {
-    case 'running':
-    case 'starting':
-    case 'exiting':
-    case 'window-crashed':
-      return true;
-    default:
-      return false;
-  }
-};
 
 export const $invokeProcessStatus = atom<WithTimestamp<InvokeProcessStatus>>({
   type: 'uninitialized',

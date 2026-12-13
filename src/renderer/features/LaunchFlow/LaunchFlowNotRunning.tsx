@@ -1,8 +1,9 @@
 import { Button, Divider, Heading, Link, Text } from '@invoke-ai/ui-library';
-import { memo, useCallback } from 'react';
+import { memo, useCallback, useState } from 'react';
 
 import { BodyContainer, BodyContent, BodyFooter, BodyHeader } from '@/renderer/common/layout';
 import { Strong } from '@/renderer/common/Strong';
+import { AccountPasswordModal } from '@/renderer/features/AccountPassword/AccountPasswordModal';
 import { installFlowApi } from '@/renderer/features/InstallFlow/state';
 import { LaunchFlowUpdateCheckerNotification } from '@/renderer/features/LaunchFlow/LaunchFlowUpdateCheckerNotification';
 import { startInvoke } from '@/renderer/features/LaunchFlow/state';
@@ -25,6 +26,10 @@ export const LaunchFlowNotRunning = memo(({ installDirDetails }: Props) => {
   const install = useCallback(() => {
     installFlowApi.beginFlow(installDirDetails);
   }, [installDirDetails]);
+
+  const [isAccountModalOpen, setIsAccountModalOpen] = useState(false);
+  const openAccountModal = useCallback(() => setIsAccountModalOpen(true), []);
+  const closeAccountModal = useCallback(() => setIsAccountModalOpen(false), []);
 
   const openDir = useCallback(() => {
     emitter.invoke('util:open-directory', installDirDetails.path);
@@ -54,10 +59,19 @@ export const LaunchFlowNotRunning = memo(({ installDirDetails }: Props) => {
           Manage
         </Button>
         <Divider orientation="vertical" />
+        <Button onClick={openAccountModal} variant="link">
+          Reset password
+        </Button>
+        <Divider orientation="vertical" />
         <Button onClick={launch} colorScheme="invokeYellow">
           Launch
         </Button>
       </BodyFooter>
+      <AccountPasswordModal
+        isOpen={isAccountModalOpen}
+        onClose={closeAccountModal}
+        installDir={installDirDetails.path}
+      />
     </BodyContainer>
   );
 });

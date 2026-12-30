@@ -24,6 +24,17 @@ import type {
 
 import type { InstallManager } from './install-manager';
 
+/**
+ * Build a menu like Electron's default one, except that its File menu closes the window instead of quitting the app.
+ */
+const buildWindowMenu = (): Menu =>
+  Menu.buildFromTemplate([
+    { role: 'fileMenu', submenu: [{ role: 'close' }] },
+    { role: 'editMenu' },
+    { role: 'viewMenu' },
+    { role: 'windowMenu' },
+  ]);
+
 export class InvokeManager {
   private status: WithTimestamp<InvokeProcessStatus>;
   private ipcLogger: (entry: WithTimestamp<LogEntry>) => void;
@@ -353,16 +364,10 @@ export class InvokeManager {
     });
 
     if (process.platform === 'win32' || process.platform === 'linux') {
+      // Electron's default File menu quits the app on these platforms.
+      window.setMenu(buildWindowMenu());
       window.webContents.on('did-create-window', (viewerWindow) => {
-        // Electron's default File menu quits the app on these platforms.
-        viewerWindow.setMenu(
-          Menu.buildFromTemplate([
-            { role: 'fileMenu', submenu: [{ role: 'close' }] },
-            { role: 'editMenu' },
-            { role: 'viewMenu' },
-            { role: 'windowMenu' },
-          ])
-        );
+        viewerWindow.setMenu(buildWindowMenu());
       });
     }
 

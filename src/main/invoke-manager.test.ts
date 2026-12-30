@@ -17,7 +17,7 @@ vi.mock('@/main/util', () => ({ manageWindowSize: vi.fn() }));
 
 import { InvokeManager } from '@/main/invoke-manager';
 
-describe('image viewer window menu', () => {
+describe('Invoke window menus', () => {
   const originalPlatform = process.platform;
 
   afterEach(() => {
@@ -25,7 +25,7 @@ describe('image viewer window menu', () => {
     vi.resetAllMocks();
   });
 
-  const openViewer = (platform: NodeJS.Platform) => {
+  const openWindows = (platform: NodeJS.Platform) => {
     Object.defineProperty(process, 'platform', { value: platform });
     const webContents = Object.assign(new EventEmitter(), {
       setWindowOpenHandler: vi.fn(),
@@ -50,18 +50,25 @@ describe('image viewer window menu', () => {
     const menu = {};
     mocks.buildMenu.mockReturnValue(menu);
 
-    const { mainWindow, viewer } = openViewer(platform);
+    const { mainWindow, viewer } = openWindows(platform);
 
-    expect(mocks.buildMenu).toHaveBeenCalledWith(
-      expect.arrayContaining([{ role: 'fileMenu', submenu: [{ role: 'close' }] }])
-    );
-    expect(viewer.setMenu).toHaveBeenCalledWith(menu);
-    expect(mainWindow.setMenu).not.toHaveBeenCalled();
+    expect(mainWindow.setMenu).toHaveBeenCalledExactlyOnceWith(menu);
+    expect(viewer.setMenu).toHaveBeenCalledExactlyOnceWith(menu);
+    expect(mocks.buildMenu).toHaveBeenCalledTimes(2);
+    for (const [template] of mocks.buildMenu.mock.calls) {
+      expect(template).toEqual([
+        { role: 'fileMenu', submenu: [{ role: 'close' }] },
+        { role: 'editMenu' },
+        { role: 'viewMenu' },
+        { role: 'windowMenu' },
+      ]);
+    }
   });
 
   it('uses the native application menu on macOS', () => {
-    const { viewer } = openViewer('darwin');
+    const { mainWindow, viewer } = openWindows('darwin');
 
+    expect(mainWindow.setMenu).not.toHaveBeenCalled();
     expect(viewer.setMenu).not.toHaveBeenCalled();
   });
 });

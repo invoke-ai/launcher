@@ -31,6 +31,7 @@ import {
   getTorchPackagesFromLock,
   lockSupportsWindowsArm64,
 } from '@/shared/pins';
+import { getOverriddenGfxTargets, getUnneededRocmPackages } from '@/shared/rocm';
 import type {
   GpuType,
   InstallProcessStatus,
@@ -315,7 +316,8 @@ export class InstallManager {
     gpuType: GpuType,
     version: string,
     customTorchIndexUrl?: string,
-    repair?: boolean
+    repair?: boolean,
+    gfxTargets: string[] = []
   ) => {
     // Normalize the optional custom torch index override: an empty/whitespace value means "use defaults".
     const torchIndexOverride = customTorchIndexUrl?.trim() || undefined;
@@ -394,7 +396,7 @@ export class InstallManager {
     }
 
     // The torch platform is determined by the GPU type, which in turn determines which torch extra and index to use
-    const torchPlatform = getTorchPlatform(gpuType);
+    const torchPlatform = getTorchPlatform(gpuType, version);
     const useBootstrapInstall = shouldUseBootstrapInstall(version);
     let invokeExtras = getInvokeExtras(gpuType, useBootstrapInstall ? torchPlatform : null);
 
@@ -520,6 +522,11 @@ export class InstallManager {
     }
     this.log.info(`- GPU type: ${gpuType}\r\n`);
     this.log.info(`- Torch platform: ${torchPlatform}\r\n`);
+    if (gpuType === 'amd' && torchPlatform === 'cpu' && systemPlatform === 'win32') {
+      this.log.warn(
+        c.yellow(`- Warning: Invoke ${version} cannot use AMD GPUs on this system, so it will run on your CPU.\r\n`)
+      );
+    }
     this.log.info(`- Invoke package: ${invokeaiPackageSpecifier}\r\n`);
     this.log.info(
       `- Dependency resolution: ${
@@ -789,6 +796,20 @@ export class InstallManager {
         }
       }
 
+      // The `rocm` extra lists the GPU kernels of every AMD target. Leave out those this machine has no use for.
+      let unneededRocmPackages: string[] = [];
+      if (torchPlatform === 'rocm' && gfxTargets.length > 0) {
+        const neededGfxTargets = [...new Set([...gfxTargets, ...getOverriddenGfxTargets(runProcessOptions.env)])];
+        unneededRocmPackages = getUnneededRocmPackages(releaseFiles.uvLock, neededGfxTargets);
+        if (unneededRocmPackages.length > 0) {
+          this.log.info(
+            c.cyan(
+              `Installing the ROCm kernels for ${neededGfxTargets.join(', ')} only. If you change your AMD GPU, install again.\r\n`
+            )
+          );
+        }
+      }
+
       const syncInvokeArgs = [
         // Use `uv sync` against the selected Invoke release's pyproject.toml and lockfile.
         'sync',
@@ -818,6 +839,10 @@ export class InstallManager {
       // Skip the torch-family packages during sync - they are reinstalled from the custom index below.
       for (const pkg of torchPackages) {
         syncInvokeArgs.push('--no-install-package', pkg.name);
+      }
+
+      for (const name of unneededRocmPackages) {
+        syncInvokeArgs.push('--no-install-package', name);
       }
 
       this.log.info(c.cyan('Syncing invokeai environment...\r\n'));
@@ -946,8 +971,8 @@ export class InstallManager {
       // index for on this OS.
       //
       // This only ever fires for a combination that *could* work on a newer release, so the advice is actionable:
-      // combinations that can never work here (AMD on Windows) already resolved to `cpu` in `getTorchPlatform`, and
-      // install the CPU build deliberately rather than dying on a missing ROCm index no release has ever shipped.
+      // AMD on Windows already resolved to `cpu` in `getTorchPlatform`, and installs the CPU build deliberately rather
+      // than dying on a missing ROCm index none of these releases has ever shipped.
       //
       // Gated on the override: supplying the missing index by hand is exactly what the field is for, and on these
       // releases (an older CUDA or ROCm channel, or XPU, which no legacy pins.json has at all) it is the only way to
@@ -1100,11 +1125,11 @@ export const createInstallManager = (arg: {
     },
   });
 
-  ipc.handle('install-process:start-install', (_, installationPath, gpuType, version, customTorchIndexUrl, repair) => {
+  ipc.handle('install-process:start-install', (_, ...args) => {
     // startInstall has unguarded throws after it sets `starting`/`installing` (platform assert, env resolution). If one
     // escapes, the status would pin at an active value forever, wrongly reporting "install in progress". Catch here and
     // surface it as an error so the status is accurate.
-    installManager.startInstall(installationPath, gpuType, version, customTorchIndexUrl, repair).catch((error) => {
+    installManager.startInstall(...args).catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
       installManager.updateStatus({ type: 'error', error: { message } });
     });

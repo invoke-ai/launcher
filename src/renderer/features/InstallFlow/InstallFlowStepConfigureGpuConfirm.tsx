@@ -109,8 +109,8 @@ export const InstallFlowStepConfigureGpuConfirm = memo(() => {
     return <DetectedSummary backend={detection.backend} onChange={onConfirmNo} />;
   }
 
-  // Hardware we recognised but whose accelerated backend is unusable - a Radeon on Windows, integrated Radeon graphics
-  // with no ROCm build, Intel graphics older than Arc - is reported as the CPU backend. Use the probe's own
+  // Hardware we recognised but whose accelerated backend is unusable - a Radeon on Windows with an Invoke older than
+  // 7.0, one with no ROCm build, Intel graphics older than Arc - is reported as the CPU backend. Use the probe's own
   // explanation rather than the misleading "no dedicated GPU".
   const isUnusableVendorGpu =
     detection.backend === 'cpu' && (detection.vendor === 'amd' || detection.vendor === 'intel');

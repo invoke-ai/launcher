@@ -136,8 +136,8 @@ export type GpuBackend = 'cuda' | 'rocm' | 'xpu' | 'metal' | 'cpu';
 
 /**
  * The hardware vendor behind the detected backend. `cpu` means no dedicated GPU vendor was identified. Note that a
- * vendor can be identified even when the usable backend is `cpu` - e.g. a discrete AMD GPU on Windows, where ROCm is
- * not supported, or Intel graphics too old for PyTorch's XPU build.
+ * vendor can be identified even when the usable backend is `cpu` - e.g. an AMD GPU ROCm has no kernels for, or Intel
+ * graphics too old for PyTorch's XPU build.
  */
 export type GpuVendor = 'nvidia' | 'amd' | 'intel' | 'apple' | 'cpu';
 
@@ -158,6 +158,11 @@ export type GpuDetectionResult = {
   confidence: GpuConfidence;
   /** Human-readable explanation of why this backend was chosen (for logging/debugging). */
   decision: string;
+  /**
+   * The gfx targets (e.g. `gfx1151`) of every AMD GPU found, whatever the backend. The install leaves out the ROCm
+   * kernels of all other targets. Empty when there is no AMD GPU or its target is unknown.
+   */
+  gfxTargets: string[];
 };
 
 /**
@@ -366,7 +371,8 @@ type InstallProcessIpcEvents = Namespaced<
       gpuType: GpuType,
       version: string,
       customTorchIndexUrl?: string,
-      repair?: boolean
+      repair?: boolean,
+      gfxTargets?: string[]
     ) => void;
     'cancel-install': () => void;
     resize: (cols: number, rows: number) => void;
@@ -406,7 +412,7 @@ type UtilIpcEvents = Namespaced<
     'get-default-install-dir': () => string;
     'open-directory': (path: string) => string;
     'get-launcher-version': () => string;
-    'detect-gpu': () => GpuDetectionResult;
+    'detect-gpu': (invokeVersion: string) => GpuDetectionResult;
   }
 >;
 

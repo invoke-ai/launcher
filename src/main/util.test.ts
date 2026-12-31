@@ -108,20 +108,27 @@ describe('getPythonRequest', () => {
 describe('getTorchPlatform', () => {
   it('has no accelerator builds for AMD or Intel on Windows ARM64', async () => {
     const { getTorchPlatform } = await loadUtil('win32', 'arm64');
-    expect(getTorchPlatform('amd')).toBe('cpu');
-    expect(getTorchPlatform('intel')).toBe('cpu');
-    expect(getTorchPlatform('nvidia>=30xx')).toBe('cuda');
-    expect(getTorchPlatform('nogpu')).toBe('cpu');
+    expect(getTorchPlatform('amd', '7.0.0')).toBe('cpu');
+    expect(getTorchPlatform('intel', '7.0.0')).toBe('cpu');
+    expect(getTorchPlatform('nvidia>=30xx', '7.0.0')).toBe('cuda');
+    expect(getTorchPlatform('nogpu', '7.0.0')).toBe('cpu');
   });
 
   it('keeps the x64 Windows and Linux matrix', async () => {
     const win = await loadUtil('win32', 'x64', 'AMD64');
-    expect(win.getTorchPlatform('amd')).toBe('cpu');
-    expect(win.getTorchPlatform('intel')).toBe('xpu');
+    expect(win.getTorchPlatform('intel', '7.0.0')).toBe('xpu');
     const linux = await loadUtil('linux', 'x64');
-    expect(linux.getTorchPlatform('amd')).toBe('rocm');
-    expect(linux.getTorchPlatform('intel')).toBe('xpu');
+    expect(linux.getTorchPlatform('amd', '7.0.0')).toBe('rocm');
+    expect(linux.getTorchPlatform('amd', '5.10.0')).toBe('rocm');
+    expect(linux.getTorchPlatform('intel', '7.0.0')).toBe('xpu');
     const darwin = await loadUtil('darwin', 'arm64');
-    expect(darwin.getTorchPlatform('nvidia>=30xx')).toBe('cpu');
+    expect(darwin.getTorchPlatform('nvidia>=30xx', '7.0.0')).toBe('cpu');
+  });
+
+  it('uses ROCm on Windows from Invoke 7.0 on', async () => {
+    const { getTorchPlatform } = await loadUtil('win32', 'x64', 'AMD64');
+    expect(getTorchPlatform('amd', '6.14.4')).toBe('cpu');
+    expect(getTorchPlatform('amd', '7.0.0')).toBe('rocm');
+    expect(getTorchPlatform('amd', 'v7.0.2')).toBe('rocm');
   });
 });

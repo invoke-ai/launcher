@@ -7,6 +7,7 @@ import path from 'path';
 import { promisify } from 'util';
 
 import { withResultAsync } from '@/lib/result';
+import { getRocmGfxTargets } from '@/shared/rocm';
 import type { DirDetails, GpuType, OperatingSystem, SystemArch, WindowProps } from '@/shared/types';
 
 const execAsync = promisify(exec);
@@ -180,22 +181,23 @@ export const getActivateVenvCommand = (installLocation: string): string => {
  * have to distinguish "this release is too old" from "this never works here".
  *
  * - macOS: always `cpu`. PyTorch has no separate index for MPS; the CPU wheels carry it.
- * - Windows + AMD: `cpu`. There is no ROCm build of torch for Windows, which is exactly what the GPU confirmation step
- *   tells the user before they get here.
- * - Windows ARM64 + Intel: `cpu`. PyTorch's +xpu wheels are x64 only. (On Windows ARM64 the Invoke lockfile installs
- *   NVIDIA's torch build for every extra, `cpu` included, so the extra only has to exist.)
+ * - Windows + AMD: `cpu` for Invoke releases before 7.0. They have no ROCm build of torch for Windows, which is exactly
+ *   what the GPU confirmation step tells the user before they get here.
+ * - Windows ARM64 + AMD or Intel: `cpu`. The +rocm and +xpu wheels are x64 only. (On Windows ARM64 the Invoke lockfile
+ *   installs NVIDIA's torch build for every extra, `cpu` included, so the extra only has to exist.)
  *
  * @param gpuType The GPU type
+ * @param invokeVersion The Invoke version to install
  * @returns The torch platform corresponding to the GPU type
  */
-export const getTorchPlatform = (gpuType: GpuType): 'cuda' | 'rocm' | 'xpu' | 'cpu' => {
+export const getTorchPlatform = (gpuType: GpuType, invokeVersion: string): 'cuda' | 'rocm' | 'xpu' | 'cpu' => {
   if (process.platform === 'darwin') {
     // macOS uses MPS, but we don't need to provide a separate option for this because pytorch doesn't have a separate index url for MPS
     return 'cpu';
   } else {
     switch (gpuType) {
       case 'amd':
-        return process.platform === 'win32' ? 'cpu' : 'rocm';
+        return !isWindowsArm64() && getRocmGfxTargets(invokeVersion, process.platform).size > 0 ? 'rocm' : 'cpu';
       case 'intel':
         // Intel's XPU backend. PyTorch publishes +xpu wheels for linux-x86_64 and windows-amd64 only.
         return isWindowsArm64() ? 'cpu' : 'xpu';

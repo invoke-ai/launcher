@@ -72,6 +72,12 @@ const $gpuConfirmPhase = atom<GpuConfirmPhase>('confirm');
 // Incremented for every detection run (and whenever the flow is reset) so an in-flight run that has been superseded
 // can drop its result instead of writing it into fresh state.
 let gpuDetectionRunId = 0;
+const resetGpuDetection = () => {
+  gpuDetectionRunId++;
+  $gpuDetection.set(null);
+  $gpuDetectionStatus.set('idle');
+  $gpuConfirmPhase.set('confirm');
+};
 const $installType = computed($choices, ({ dirDetails, release }): InstallType | null => {
   if (!release) {
     return null;
@@ -117,12 +123,13 @@ export const installFlowApi = {
   // Mutable - the Configure step reads and writes the current sub-view.
   $gpuConfirmPhase,
   detectGpu: async () => {
-    if ($gpuDetectionStatus.get() === 'detecting') {
+    const { release } = $choices.get();
+    if (!release || $gpuDetectionStatus.get() === 'detecting') {
       return;
     }
     const runId = ++gpuDetectionRunId;
     $gpuDetectionStatus.set('detecting');
-    const result = await withResultAsync(() => emitter.invoke('util:detect-gpu'));
+    const result = await withResultAsync(() => emitter.invoke('util:detect-gpu', release.version));
     // `beginFlow`/`cancelFlow` reset the status to 'idle' while a probe may still be in flight, which lets a second run
     // start. Drop the superseded run's result rather than letting it stomp the fresh state.
     if (runId !== gpuDetectionRunId) {
@@ -159,10 +166,7 @@ export const installFlowApi = {
       repairMode: false,
       customTorchIndexUrl: '',
     });
-    gpuDetectionRunId++;
-    $gpuDetection.set(null);
-    $gpuDetectionStatus.set('idle');
-    $gpuConfirmPhase.set('confirm');
+    resetGpuDetection();
     $activeStep.set(0);
     $isStarted.set(true);
   },
@@ -174,10 +178,7 @@ export const installFlowApi = {
       repairMode: false,
       customTorchIndexUrl: '',
     });
-    gpuDetectionRunId++;
-    $gpuDetection.set(null);
-    $gpuDetectionStatus.set('idle');
-    $gpuConfirmPhase.set('confirm');
+    resetGpuDetection();
     $activeStep.set(0);
     $isStarted.set(false);
   },
@@ -194,7 +195,8 @@ export const installFlowApi = {
       gpuType,
       release.version,
       trimmedCustomTorchIndexUrl,
-      repairMode
+      repairMode,
+      $gpuDetection.get()?.gfxTargets
     );
     installFlowApi.nextStep();
   },
@@ -237,6 +239,14 @@ const syncReleaseChoiceWithLatestReleases = () => {
 
   $choices.setKey('release', { type: 'gh', version, url, isPrerelease: false });
 };
+
+// Which GPUs can be used depends on the release, so the detection and the choice made from it are void for another one.
+$choices.listen(({ release }, previous) => {
+  if (release?.version !== previous.release?.version) {
+    resetGpuDetection();
+    $choices.setKey('gpuType', null);
+  }
+});
 
 $latestGHReleases.listen(syncReleaseChoiceWithLatestReleases);
 $choices.listen(syncReleaseChoiceWithLatestReleases);

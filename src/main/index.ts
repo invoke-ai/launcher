@@ -155,5 +155,5 @@ main.ipc.handle('util:get-arch', () => getSystemArch());
 main.ipc.handle('util:get-is-windows-arm64-build', () => isWindowsArm64Build());
 main.ipc.handle('util:open-directory', (_, path) => shell.openPath(path));
 main.ipc.handle('util:get-launcher-version', () => app.getVersion());
-main.ipc.handle('util:detect-gpu', () => detectGpu());
+main.ipc.handle('util:detect-gpu', (_, invokeVersion) => detectGpu(invokeVersion));
 //#endregion

@@ -4,6 +4,8 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
+import { getGfxTargetForPciDevice } from '@/main/amd-pci-ids';
+import { getRocmGfxTargets, normalizeGfxTarget, parseKfdGfxTargetVersion } from '@/shared/rocm';
 import type { GpuBackend, GpuConfidence, GpuDetectionResult, GpuVendor } from '@/shared/types';
 
 /**
@@ -15,6 +17,8 @@ import type { GpuBackend, GpuConfidence, GpuDetectionResult, GpuVendor } from '@
 
 /** Per-probe budget. Each probe is independent and they all run concurrently, so this is not additive. */
 const PROBE_TIMEOUT_MS = 3000;
+/** Budget for `clinfo`, which initializes the OpenCL driver of every GPU in the machine: 3s on a cold start with three. */
+const CLINFO_TIMEOUT_MS = 5000;
 /**
  * Overall budget for the whole detection. `execFile`'s own timeout only *signals* the child - the callback still waits
  * for it to exit, and a process stuck in an uninterruptible driver ioctl (a wedged `nvidia-smi` under Xid 79, or
@@ -44,6 +48,11 @@ type BackendProbe = {
   integrated?: boolean;
 };
 
+type RocmProbe = BackendProbe & {
+  /** The gfx targets of every AMD GPU found, whether ROCm supports them or not. */
+  gfxTargets: string[];
+};
+
 /** For picking between probes that all detected something. Higher wins. */
 const CONFIDENCE_RANK: Record<GpuConfidence, number> = {
   high: 3,
@@ -58,9 +67,10 @@ const CPU_FALLBACK: GpuDetectionResult = {
   // "No evidence found" is the opposite of high confidence - nothing was detected.
   confidence: 'none',
   decision: 'No supported GPU backend detected',
+  gfxTargets: [],
 };
 
-function runProbe(command: string, args: string[] = []): Promise<ProbeResult> {
+function runProbe(command: string, args: string[] = [], timeoutMs = PROBE_TIMEOUT_MS): Promise<ProbeResult> {
   const commandLine = [command, ...args].join(' ');
 
   return new Promise<ProbeResult>((resolve) => {
@@ -82,7 +92,7 @@ function runProbe(command: string, args: string[] = []): Promise<ProbeResult> {
       args,
       {
         encoding: 'utf8',
-        timeout: PROBE_TIMEOUT_MS,
+        timeout: timeoutMs,
         killSignal: 'SIGKILL',
         // A packaged Electron app is a GUI-subsystem process with no console of its own, so without this every probe
         // that shells out (`powershell` on every Windows machine, `nvidia-smi` on every NVIDIA one) flashes a console
@@ -110,7 +120,7 @@ function runProbe(command: string, args: string[] = []): Promise<ProbeResult> {
     deadline = setTimeout(() => {
       child?.kill('SIGKILL');
       finish({ ok: false, command: commandLine, stdout: '', stderr: '', reason: 'command timed out' });
-    }, PROBE_TIMEOUT_MS + 500);
+    }, timeoutMs + 500);
   });
 }
 
@@ -167,47 +177,25 @@ function numberValue(value: string | undefined): number {
 }
 
 /**
- * gfx targets that ROCm's PyTorch wheels are actually built for.
- *
- * Without this check, every AMD APU on Linux (a 5700G, a 7840U, any Ryzen laptop with stock `amdgpu`) is a positive
- * ROCm detection: its KFD topology node reports a gfx name, non-zero compute units and a valid device id, exactly like
- * a discrete card. The user is then asked to confirm "we detected an AMD GPU (ROCm)" - which is *true* - and ends up
- * with a multi-GB ROCm torch that dies with `hipErrorNoBinaryForGpu` at first generation. The confirmation prompt
- * cannot save them, because there is nothing wrong with the statement they agreed to.
- *
- * Erring towards a short list is the safe direction: an unlisted target falls through to the CPU backend, which the
- * user can still override by hand from the manual picker.
+ * The gfx targets of integrated GPUs, which have no memory of their own. Used to rank a detection against a competing
+ * one; see `integrated` on BackendProbe.
  */
-const ROCM_SUPPORTED_GFX_TARGETS = new Set([
-  'gfx900',
-  'gfx906',
-  'gfx908',
-  'gfx90a',
-  'gfx942',
-  'gfx950',
-  'gfx1030',
-  'gfx1100',
-  'gfx1101',
-  'gfx1102',
+const INTEGRATED_GFX_TARGETS = new Set([
+  'gfx1033',
+  'gfx1035',
+  'gfx1036',
+  'gfx1103',
+  'gfx1150',
   'gfx1151',
-  'gfx1200',
-  'gfx1201',
+  'gfx1152',
+  'gfx1153',
 ]);
 
 /**
- * ROCm-supported targets that are integrated rather than add-in cards - today only Strix Halo. Used purely to rank a
- * detection against a competing one; see `integrated` on BackendProbe.
+ * Targets ROCm has kernels for that we still do not recommend: the two compute units in every desktop Ryzen since the
+ * 7000 series, which exist to drive a display. The CPU next to them is faster. The user can still pick AMD by hand.
  */
-const ROCM_INTEGRATED_GFX_TARGETS = new Set(['gfx1151']);
-
-/** Normalize a gfx target - `rocminfo` reports feature suffixes, e.g. `gfx90a:sramecc+:xnack-`. */
-function normalizeGfxTarget(name: string): string {
-  return name.trim().toLowerCase().split(':')[0] ?? '';
-}
-
-function isRocmSupportedGfxTarget(name: string): boolean {
-  return ROCM_SUPPORTED_GFX_TARGETS.has(normalizeGfxTarget(name));
-}
+const DISPLAY_ONLY_GFX_TARGETS = new Set(['gfx1036']);
 
 type KfdNode = { node: string; name: string; gpu_id: string; properties: string };
 
@@ -233,6 +221,15 @@ function isKfdGpuNode(node: KfdNode): boolean {
   return hasNonzeroGpuIdentity && hasComputeUnits && hasGfxTarget;
 }
 
+/**
+ * The gfx target of a KFD GPU node. It comes from `gfx_target_version`: the node's `name` is the kernel's name for the
+ * chip, `ip discovery` for everything since RDNA 3 and e.g. `sienna_cichlid` before.
+ */
+function getKfdNodeGfxTarget(node: KfdNode): string {
+  const version = numberValue(parseKfdProperties(node.properties).gfx_target_version);
+  return parseKfdGfxTargetVersion(version) ?? node.name.trim();
+}
+
 async function probeKfdTopology(): Promise<{ exists: boolean; gfxTargets: string[] }> {
   const base = '/sys/class/kfd/kfd/topology/nodes';
   const nodeNames = await listDir(base);
@@ -250,7 +247,7 @@ async function probeKfdTopology(): Promise<{ exists: boolean; gfxTargets: string
 
   return {
     exists: await fileExists(base),
-    gfxTargets: nodes.filter(isKfdGpuNode).map((node) => node.name.trim()),
+    gfxTargets: nodes.filter(isKfdGpuNode).map(getKfdNodeGfxTarget),
   };
 }
 
@@ -309,7 +306,7 @@ async function probePciDisplayDevices(): Promise<PciDisplayDevice[]> {
 
 async function hasNvidiaGpu(
   pciDisplayDevices: Promise<PciDisplayDevice[]>,
-  windowsAdapters: Promise<string[]>
+  windowsAdapters: Promise<WindowsDisplayAdapter[]>
 ): Promise<BackendProbe> {
   const nvidiaSmi = await runProbe('nvidia-smi', ['-L']);
 
@@ -332,14 +329,12 @@ async function hasNvidiaGpu(
   // Only a `medium`: the card being present says nothing about whether it is usable. `detect()` ranks discrete over
   // integrated first and confidence second, so this still wins over an Arc iGPU in the same laptop - the case above -
   // but loses to a discrete Radeon that `rocminfo` positively confirmed.
-  const nvidiaAdapters = (await windowsAdapters).filter((adapter) =>
-    /\b(nvidia|geforce|quadro|tesla|rtx)\b/i.test(adapter)
-  );
-  if (nvidiaAdapters.length > 0) {
+  const nvidiaAdapter = (await windowsAdapters).find(({ name }) => /\b(nvidia|geforce|quadro|tesla|rtx)\b/i.test(name));
+  if (nvidiaAdapter) {
     return {
       detected: true,
       confidence: 'medium',
-      reason: `Windows reported an NVIDIA display adapter (${nvidiaAdapters[0]})`,
+      reason: `Windows reported an NVIDIA display adapter (${nvidiaAdapter.name})`,
     };
   }
 
@@ -350,14 +345,73 @@ async function hasNvidiaGpu(
   return { detected: false, confidence: 'none', reason: 'No NVIDIA evidence found' };
 }
 
-async function hasRocmGpu(pciDisplayDevices: Promise<PciDisplayDevice[]>): Promise<BackendProbe> {
-  // Every probe below is Linux-only (ROCm tools, `/sys/class/kfd`, `/sys/bus/pci`). Without this guard an `amd-smi`
-  // that happens to be on a Windows PATH would route the user to `pins.torchIndexUrl.win32.rocm`, which does not
-  // exist - the exact outcome the Windows AMD probe below exists to prevent.
-  if (process.platform !== 'linux') {
-    return { detected: false, confidence: 'none', reason: 'ROCm is only supported on Linux' };
+/** The gfx targets named in `rocminfo` or `clinfo` output, on lines like `  Name:    gfx1151`. */
+function parseGfxTargetNames(stdout: string): string[] {
+  return [...stdout.matchAll(/\bName:?\s+(gfx[0-9a-f]+)/gi)].map((match) => match[1] ?? '');
+}
+
+/** Several probes report the same card, so normalize and dedupe - a single gfx1100 must not read "gfx1100, gfx1100". */
+function uniqueGfxTargets(gfxTargets: string[]): string[] {
+  return [...new Set(gfxTargets.map(normalizeGfxTarget).filter(Boolean))];
+}
+
+/**
+ * Turn the gfx targets of this machine's AMD GPUs into a ROCm verdict for the given Invoke release, or null when there
+ * are none to judge.
+ *
+ * The targets are the only signal that says whether ROCm can run here. Without this check, any AMD GPU would be a
+ * positive detection - which is *true*, so the confirmation prompt cannot catch it - and the user would end up with a
+ * multi-GB torch that dies with `hipErrorNoBinaryForGpu` at the first generation.
+ */
+function judgeGfxTargets(gfxTargets: string[], invokeVersion: string): RocmProbe | null {
+  if (gfxTargets.length === 0) {
+    return null;
   }
 
+  const rocmGfxTargets = getRocmGfxTargets(invokeVersion, process.platform);
+  const supported = gfxTargets.filter((target) => rocmGfxTargets.has(target));
+  const recommended = supported.filter((target) => !DISPLAY_ONLY_GFX_TARGETS.has(target));
+
+  if (recommended.length > 0) {
+    return {
+      detected: true,
+      confidence: 'high',
+      integrated: recommended.every((target) => INTEGRATED_GFX_TARGETS.has(target)),
+      reason: `Found an AMD GPU with a ROCm-supported target (${recommended.join(', ')})`,
+      gfxTargets,
+    };
+  }
+
+  return {
+    detected: false,
+    confidence: 'weak-signal',
+    reason:
+      supported.length > 0
+        ? `We detected AMD graphics (${supported.join(', ')}) that are made for driving a display and slower than your CPU, so Invoke will use your CPU`
+        : `We detected AMD graphics (${gfxTargets.join(', ')}), but PyTorch has no ROCm build for it, so Invoke will use your CPU`,
+    gfxTargets,
+  };
+}
+
+async function hasRocmGpu(
+  invokeVersion: string,
+  pciDisplayDevices: Promise<PciDisplayDevice[]>,
+  windowsAdapters: Promise<WindowsDisplayAdapter[]>
+): Promise<RocmProbe> {
+  switch (process.platform) {
+    case 'linux':
+      return await hasLinuxRocmGpu(invokeVersion, pciDisplayDevices);
+    case 'win32':
+      return await hasWindowsRocmGpu(invokeVersion, windowsAdapters);
+    default:
+      return { detected: false, confidence: 'none', reason: 'ROCm supports Linux and Windows only', gfxTargets: [] };
+  }
+}
+
+async function hasLinuxRocmGpu(
+  invokeVersion: string,
+  pciDisplayDevices: Promise<PciDisplayDevice[]>
+): Promise<RocmProbe> {
   // Each external probe has a 3s timeout; running them sequentially would cost up to ~9s of spinner time on a machine
   // without ROCm tools installed. They're independent, so run them concurrently and then evaluate in priority order.
   const [amdSmi, rocmSmi, rocminfo, kfdTopology] = await Promise.all([
@@ -367,38 +421,13 @@ async function hasRocmGpu(pciDisplayDevices: Promise<PciDisplayDevice[]>): Promi
     probeKfdTopology(),
   ]);
 
-  // Prefer the probes that name a gfx target, because that is the only signal that says whether a ROCm torch build
-  // exists for this hardware. `amd-smi`/`rocm-smi` only tell us that ROCm tooling is installed.
-  const rocminfoGfxTargets = rocminfo.ok
-    ? [...rocminfo.stdout.matchAll(/Name:\s+(gfx[0-9a-f]+(?::[\w+-]+)*)/gi)].map((match) => match[1] ?? '')
-    : [];
-  // `rocminfo` and the KFD topology report the same card, so dedupe before these end up in a user-facing heading -
-  // otherwise a single gfx1100 reads as "(gfx1100, gfx1100)". Keyed on the normalized target so `gfx90a` and
-  // `gfx90a:sramecc+:xnack-` count as one card, keeping the first spelling seen.
-  const gfxTargets = [
-    ...new Map(
-      [...rocminfoGfxTargets, ...kfdTopology.gfxTargets]
-        .filter(Boolean)
-        .map((target) => [normalizeGfxTarget(target), target])
-    ).values(),
-  ];
-  const supportedGfxTargets = gfxTargets.filter(isRocmSupportedGfxTarget);
-
-  if (supportedGfxTargets.length > 0) {
-    return {
-      detected: true,
-      confidence: 'high',
-      integrated: supportedGfxTargets.every((target) => ROCM_INTEGRATED_GFX_TARGETS.has(normalizeGfxTarget(target))),
-      reason: `Found an AMD GPU with a ROCm-supported target (${supportedGfxTargets.join(', ')})`,
-    };
-  }
-
-  if (gfxTargets.length > 0) {
-    return {
-      detected: false,
-      confidence: 'weak-signal',
-      reason: `We detected AMD graphics (${gfxTargets.join(', ')}), but PyTorch has no ROCm build for it, so Invoke will use your CPU`,
-    };
+  // Prefer the probes that name a gfx target. `amd-smi`/`rocm-smi` only tell us that ROCm tooling is installed.
+  const verdict = judgeGfxTargets(
+    uniqueGfxTargets([...(rocminfo.ok ? parseGfxTargetNames(rocminfo.stdout) : []), ...kfdTopology.gfxTargets]),
+    invokeVersion
+  );
+  if (verdict) {
+    return verdict;
   }
 
   // No gfx target anywhere (e.g. a container where the KFD nodes are listable but their `properties` are not) - fall
@@ -408,13 +437,23 @@ async function hasRocmGpu(pciDisplayDevices: Promise<PciDisplayDevice[]>): Promi
     /GPU:\s*\d+|ASIC|DEVICE/i.test(amdSmi.stdout) &&
     !/no devices|not found|failed/i.test(amdSmi.stdout)
   ) {
-    return { detected: true, confidence: 'medium', reason: '`amd-smi list` reported at least one AMD GPU' };
+    return {
+      detected: true,
+      confidence: 'medium',
+      reason: '`amd-smi list` reported at least one AMD GPU',
+      gfxTargets: [],
+    };
   }
 
   // `rocm-smi` prints its banner and footer even with no supported device attached, so require an actual device row
   // rather than just non-empty output.
   if (rocmSmi.ok && /^GPU\[\d+\]/m.test(rocmSmi.stdout) && !/no devices|not found|failed/i.test(rocmSmi.stdout)) {
-    return { detected: true, confidence: 'medium', reason: '`rocm-smi --showproductname` reported a GPU' };
+    return {
+      detected: true,
+      confidence: 'medium',
+      reason: '`rocm-smi --showproductname` reported a GPU',
+      gfxTargets: [],
+    };
   }
 
   const hasAmdRenderDevice = (await pciDisplayDevices).some((device) => device.vendor === PCI_VENDOR_AMD);
@@ -424,10 +463,57 @@ async function hasRocmGpu(pciDisplayDevices: Promise<PciDisplayDevice[]>): Promi
       confidence: 'weak-signal',
       reason:
         'We detected AMD graphics hardware, but could not confirm a ROCm-capable GPU, so Invoke will use your CPU',
+      gfxTargets: [],
     };
   }
 
-  return { detected: false, confidence: 'none', reason: 'No ROCm evidence found' };
+  return { detected: false, confidence: 'none', reason: 'No ROCm evidence found', gfxTargets: [] };
+}
+
+async function hasWindowsRocmGpu(
+  invokeVersion: string,
+  windowsAdapters: Promise<WindowsDisplayAdapter[]>
+): Promise<RocmProbe> {
+  // AMD's driver installs `clinfo`, which names the target of each GPU; AMD's own `rocm-bootstrap` asks it as well.
+  const [adapters, clinfo] = await Promise.all([windowsAdapters, runProbe('clinfo', [], CLINFO_TIMEOUT_MS)]);
+  const amdAdapters = adapters.filter(
+    ({ name, vendor }) => vendor === PCI_VENDOR_AMD || /\b(AMD|Radeon|ATI)\b/i.test(name)
+  );
+
+  if (amdAdapters.length === 0) {
+    return {
+      detected: false,
+      confidence: 'none',
+      reason: 'No AMD display adapter reported by Windows',
+      gfxTargets: [],
+    };
+  }
+
+  // The device ids cover a machine whose AMD driver is not installed yet. Take what both say: a target too many costs a
+  // small download, a missing one the whole install. What `clinfo` printed counts even if it failed later on, over
+  // another vendor's driver.
+  const gfxTargets = uniqueGfxTargets([
+    ...parseGfxTargetNames(clinfo.stdout),
+    ...amdAdapters.map(({ device }) => getGfxTargetForPciDevice(device) ?? ''),
+  ]);
+
+  if (getRocmGfxTargets(invokeVersion, process.platform).size === 0) {
+    return {
+      detected: false,
+      confidence: 'weak-signal',
+      reason: `We detected an AMD GPU, but Invoke supports AMD GPUs on Windows only from version 7.0 on, so Invoke ${invokeVersion} will use your CPU`,
+      gfxTargets,
+    };
+  }
+
+  return (
+    judgeGfxTargets(gfxTargets, invokeVersion) ?? {
+      detected: false,
+      confidence: 'weak-signal',
+      reason: `We detected an AMD GPU (${amdAdapters[0]?.name}), but could not tell whether ROCm supports it, so Invoke will use your CPU`,
+      gfxTargets: [],
+    }
+  );
 }
 
 async function hasMacGpuCapabilities(): Promise<BackendProbe> {
@@ -452,21 +538,31 @@ async function hasMacGpuCapabilities(): Promise<BackendProbe> {
   return { detected: false, confidence: 'none', reason: 'No macOS GPU capability evidence found' };
 }
 
+type WindowsDisplayAdapter = {
+  /** The adapter's name, e.g. `AMD Radeon(TM) 8060S Graphics`. */
+  name: string;
+  /** PCI vendor id as sysfs spells it, e.g. `0x1002`. Empty for an adapter that is not on the PCI bus. */
+  vendor: string;
+  /** PCI device id without a prefix, e.g. `1586`. Empty for an adapter that is not on the PCI bus. */
+  device: string;
+};
+
 /**
- * The display adapter names Windows reports, one per line. Empty on other platforms or if the query fails.
+ * The display adapters Windows reports. Empty on other platforms or if the query fails.
  *
- * Shared by the AMD and Intel probes so a packaged app spawns `powershell` once, not once per vendor.
+ * Shared by the NVIDIA, AMD and Intel probes so a packaged app spawns `powershell` once, not once per vendor.
  */
-async function probeWindowsDisplayAdapters(): Promise<string[]> {
+async function probeWindowsDisplayAdapters(): Promise<WindowsDisplayAdapter[]> {
   if (process.platform !== 'win32') {
     return [];
   }
 
+  // One adapter per line: name and PNP device id (`PCI\VEN_1002&DEV_1586&SUBSYS_...`), separated by a tab.
   const videoControllers = await runProbe('powershell', [
     '-NoProfile',
     '-NonInteractive',
     '-Command',
-    'Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }',
+    'Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name + [char]9 + $_.PNPDeviceID }',
   ]);
 
   if (!videoControllers.ok) {
@@ -475,25 +571,16 @@ async function probeWindowsDisplayAdapters(): Promise<string[]> {
 
   return videoControllers.stdout
     .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean);
-}
-
-/**
- * Detect a discrete AMD GPU on Windows. There is no supported ROCm-on-Windows install path, so this never yields a
- * usable GPU backend - it exists purely so we can tell the user "we saw your AMD card, but Windows will use the CPU"
- * instead of the misleading "no dedicated GPU detected". These are exactly the users the custom-index field targets.
- */
-async function hasWindowsAmdGpu(windowsAdapters: Promise<string[]>): Promise<BackendProbe> {
-  if (process.platform !== 'win32') {
-    return { detected: false, confidence: 'none', reason: 'Not Windows' };
-  }
-
-  if ((await windowsAdapters).some((adapter) => /\b(AMD|Radeon|ATI)\b/i.test(adapter))) {
-    return { detected: true, confidence: 'medium', reason: 'Windows reported an AMD/Radeon display adapter' };
-  }
-
-  return { detected: false, confidence: 'none', reason: 'No AMD display adapter reported by Windows' };
+    .filter((line) => line.trim())
+    .map((line) => {
+      const [name = '', pnpDeviceId = ''] = line.split('\t');
+      const pciIds = pnpDeviceId.match(/\bVEN_([0-9A-F]{4})&DEV_([0-9A-F]{4})\b/i);
+      return {
+        name: name.trim(),
+        vendor: pciIds?.[1] ? `0x${pciIds[1].toLowerCase()}` : '',
+        device: pciIds?.[2]?.toLowerCase() ?? '',
+      };
+    });
 }
 
 /**
@@ -525,12 +612,12 @@ const XPU_CAPABLE_DRIVERS = ['xe'];
  */
 async function hasIntelXpuGpu(
   pciDisplayDevices: Promise<PciDisplayDevice[]>,
-  windowsAdapters: Promise<string[]>
+  windowsAdapters: Promise<WindowsDisplayAdapter[]>
 ): Promise<BackendProbe> {
   if (process.platform === 'win32') {
     // Intel brands exactly the XPU-capable GPUs as "Arc" - the A/B-series cards and the Core Ultra integrated GPU all
     // report as "Intel(R) Arc(TM) ...". An "Intel(R) UHD Graphics 620" is a real Intel GPU with no XPU support.
-    const adapters = await windowsAdapters;
+    const adapters = (await windowsAdapters).map(({ name }) => name);
     const intelAdapters = adapters.filter((adapter) => /\bintel\b/i.test(adapter));
     const arcAdapters = intelAdapters.filter((adapter) => /\barc\b/i.test(adapter));
 
@@ -592,19 +679,20 @@ async function hasIntelXpuGpu(
   };
 }
 
-async function detect(): Promise<GpuDetectionResult> {
+async function detect(invokeVersion: string): Promise<GpuDetectionResult> {
   // Started, not awaited: several probes consume these and would otherwise either run the query twice or serialise
   // behind each other. Every probe still runs concurrently below.
   const pciDisplayDevices = probePciDisplayDevices();
   const windowsAdapters = probeWindowsDisplayAdapters();
 
-  const [nvidia, rocm, intel, mac, windowsAmd] = await Promise.all([
+  const [nvidia, rocm, intel, mac] = await Promise.all([
     hasNvidiaGpu(pciDisplayDevices, windowsAdapters),
-    hasRocmGpu(pciDisplayDevices),
+    hasRocmGpu(invokeVersion, pciDisplayDevices, windowsAdapters),
     hasIntelXpuGpu(pciDisplayDevices, windowsAdapters),
     hasMacGpuCapabilities(),
-    hasWindowsAmdGpu(windowsAdapters),
   ]);
+  // Part of every result, not only of a ROCm one: the user can still pick AMD by hand, and the install needs them then.
+  const { gfxTargets } = rocm;
 
   // Rank a discrete GPU above an integrated one first, then by how sure the probe is, and only then by this order.
   //
@@ -642,17 +730,7 @@ async function detect(): Promise<GpuDetectionResult> {
       vendor: best.vendor,
       confidence: best.probe.confidence,
       decision: best.probe.reason,
-    };
-  }
-
-  if (windowsAmd.detected) {
-    // A real AMD GPU, but no ROCm on Windows - the usable backend is still CPU. We surface the vendor so the UI can
-    // explain why, rather than claiming there's no GPU at all.
-    return {
-      backend: 'cpu',
-      vendor: 'amd',
-      confidence: windowsAmd.confidence,
-      decision: 'We detected an AMD GPU, but ROCm is not supported on Windows, so Invoke will use your CPU',
+      gfxTargets,
     };
   }
 
@@ -661,11 +739,11 @@ async function detect(): Promise<GpuDetectionResult> {
   // explain itself. AMD first: a discrete Radeon is more likely to be the card the user cares about than the Intel
   // iGPU that also sits in the same machine.
   if (rocm.confidence === 'weak-signal') {
-    return { backend: 'cpu', vendor: 'amd', confidence: 'weak-signal', decision: rocm.reason };
+    return { backend: 'cpu', vendor: 'amd', confidence: 'weak-signal', decision: rocm.reason, gfxTargets };
   }
 
   if (intel.confidence === 'weak-signal') {
-    return { backend: 'cpu', vendor: 'intel', confidence: 'weak-signal', decision: intel.reason };
+    return { backend: 'cpu', vendor: 'intel', confidence: 'weak-signal', decision: intel.reason, gfxTargets };
   }
 
   return CPU_FALLBACK;
@@ -674,11 +752,13 @@ async function detect(): Promise<GpuDetectionResult> {
 /**
  * Detect the most likely compute backend for this machine. The result is advisory and always user-overridable.
  *
+ * It depends on the Invoke version to install, because the AMD GPUs a release can use do.
+ *
  * An individual probe failing degrades to "no evidence for that backend". Blowing the overall deadline instead
  * *rejects*: we genuinely don't know what this machine has, and reporting "no dedicated GPU" would be indistinguishable
  * from a confident answer. The caller falls back to the manual picker, which is the honest outcome.
  */
-export const detectGpu = async (): Promise<GpuDetectionResult> => {
+export const detectGpu = async (invokeVersion: string): Promise<GpuDetectionResult> => {
   let deadline: NodeJS.Timeout | undefined;
   const timeout = new Promise<never>((_resolve, reject) => {
     deadline = setTimeout(
@@ -688,7 +768,7 @@ export const detectGpu = async (): Promise<GpuDetectionResult> => {
   });
 
   try {
-    return await Promise.race([detect(), timeout]);
+    return await Promise.race([detect(invokeVersion), timeout]);
   } finally {
     clearTimeout(deadline);
   }
